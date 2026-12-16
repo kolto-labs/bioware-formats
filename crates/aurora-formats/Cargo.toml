@@ -6,4 +6,4 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 
-description = "Shared Aurora-family GFF readers and writers."
+description = "Shared Aurora-family GFF and TLK readers and writers."
