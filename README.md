@@ -38,7 +38,7 @@ directly when Cargo resolves both from the same Git source and ref. Keep
 the legacy crate in consumers that still use its INI editor.
 
 Infinity and Eclipse each keep their own versioned layouts. The Infinity
-codec retains the original text bytes and packs TLK V1 string data on write.
+TLK V1 writer packs string data while retaining each entry’s text bytes.
 Eclipse GFF V4.0 exposes struct templates and edits existing inline root
 scalars on PC, Xbox 360, and PS3. It retains all other bytes when editing.
 The ERF V2.0 codec retains UTF-16 names, resource order, and payloads while
@@ -104,7 +104,8 @@ separate release step.
 `odyssey_formats::tpc` reads and writes single-layer TPC textures for KotOR I
 and II. It carries grayscale, RGB, RGBA, BC1 and BC3 mip data and preserves
 embedded TXI text. Callers provide the encoded pixels for each level.
-The API also works through `kotor_formats::tpc`.
+`Texture::decode_mip` decodes BC1 and BC3 levels to RGBA pixels. The API also
+works through `kotor_formats::tpc`.
 
 ## Audio containers
 
@@ -117,11 +118,19 @@ Sample decoding and encoding belong to the media codec used by the caller.
 
 ## Design
 
-**Round-trip behavior depends on the codec.** The KotOR editors prioritize
-reproducing unchanged resource bytes. Field type tags, field-data widths, raw label bytes,
-and the padding a file happened to carry are all preserved rather than
-normalized away. A tool that rewrites a file it did not mean to change is a
-tool that corrupts saves.
+### Round-trip serialization
+
+| Format | Source-preserving output | Rebuilt output |
+| --- | --- | --- |
+| Aurora and Odyssey GFF V3.2 | `GffDocument::to_bytes_with(GffWriteMode::Preserve)` keeps section offsets, field order, repeated labels, padding and trailing bytes. It supports same-type, same-width edits and rejects writes that conflict at a shared offset. | `GffDocument::to_bytes` rebuilds section tables and allows structural edits. `GffFile::to_bytes` continues to rebuild the tree. The legacy parser keeps the first occurrence of repeated labels. |
+| Infinity plaintext 2DA V1.0 | `TwoDaDocument::to_bytes_preserving_layout` retains spacing, line endings, comment lines and surplus cells. It accepts variable-length cell edits and fills missing cells with the default token as needed. | `TwoDa::to_bytes` and `TwoDaDocument::to_bytes` emit normalized whitespace and line endings and omit comments. |
+| Eclipse GFF V4.0 | The inline root scalar editor changes only the selected value's bytes. | No general tree writer yet. |
+| Eclipse ERF V2.0 | Resource names, order and payloads are retained. | The writer repacks the directory and payloads, so offsets and padding can change. |
+
+The GFF source-backed reader checks that references stay within their declared
+sections. It is also available as `odyssey_formats::gff::GffDocument` and
+through the `kotor-formats` compatibility crate. Rebuilding is the default for both document writers. Choose source preservation
+explicitly when layout and untouched bytes matter.
 
 **LYT and VIS preserve scene data with canonical ASCII output.** LYT stores rooms, tracks, obstacles, and door hooks in file order. Door hooks retain the reserved column, XYZ position, and four orientation components in file order. VIS stores outgoing visibility per observer, including zero-count records, and writes lowercase room names in lexical order. Both readers enforce declared row counts. Both writers use CRLF line endings.
 

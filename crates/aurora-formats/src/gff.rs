@@ -5,12 +5,15 @@
 //! flattened into six arrays — structs, fields, labels, field data, field
 //! indices, list indices — each addressed by offsets in a 56-byte header.
 //!
-//! Writing rebuilds every array from the in-memory tree, so a file that is
-//! loaded and saved without edits comes back byte for byte the same.
+//! [`GffFile`] rebuilds the arrays from the in-memory tree. [`GffDocument`]
+//! retains the source layout and supports byte-exact copies and in-place edits.
 
 use crate::error::{PatchError, Result};
 use crate::strtok;
 use crate::{latin1, text};
+
+mod source;
+pub use source::{GffDocument, GffWriteMode};
 
 /// Size of the file header in bytes.
 const HEADER_SIZE: u32 = 56;
@@ -911,6 +914,15 @@ impl GffFile {
 
     /// Parse file bytes, choosing what to accept beyond the strict format.
     pub fn parse_with(bytes: &[u8], path: &str, options: GffParseOptions) -> Result<Self> {
+        Self::parse_internal(bytes, path, options, &mut None)
+    }
+
+    fn parse_internal(
+        bytes: &[u8],
+        path: &str,
+        options: GffParseOptions,
+        source_fields: &mut Option<Vec<u32>>,
+    ) -> Result<Self> {
         if bytes.len() < HEADER_SIZE as usize {
             return Err(PatchError::gff(
                 1,
@@ -932,22 +944,15 @@ impl GffFile {
             ));
         }
 
-        let header = Header {
-            struct_offset: read_u32(bytes, 8)?,
-            struct_count: read_u32(bytes, 12)?,
-            field_offset: read_u32(bytes, 16)?,
-            field_count: read_u32(bytes, 20)?,
-            label_offset: read_u32(bytes, 24)?,
-            label_count: read_u32(bytes, 28)?,
-            field_data_offset: read_u32(bytes, 32)?,
-            field_data_count: read_u32(bytes, 36)?,
-            field_index_offset: read_u32(bytes, 40)?,
-            field_index_count: read_u32(bytes, 44)?,
-            list_index_offset: read_u32(bytes, 48)?,
-            list_index_count: read_u32(bytes, 52)?,
-        };
-
-        let root = read_struct(bytes, &header, header.struct_offset, 0, &options)?;
+        let header = Header::read(bytes)?;
+        let root = read_struct(
+            bytes,
+            &header,
+            header.struct_offset,
+            0,
+            &options,
+            source_fields,
+        )?;
 
         Ok(Self {
             file_type,
@@ -1359,6 +1364,25 @@ struct Header {
     list_index_count: u32,
 }
 
+impl Header {
+    fn read(bytes: &[u8]) -> Result<Self> {
+        Ok(Self {
+            struct_offset: read_u32(bytes, 8)?,
+            struct_count: read_u32(bytes, 12)?,
+            field_offset: read_u32(bytes, 16)?,
+            field_count: read_u32(bytes, 20)?,
+            label_offset: read_u32(bytes, 24)?,
+            label_count: read_u32(bytes, 28)?,
+            field_data_offset: read_u32(bytes, 32)?,
+            field_data_count: read_u32(bytes, 36)?,
+            field_index_offset: read_u32(bytes, 40)?,
+            field_index_count: read_u32(bytes, 44)?,
+            list_index_offset: read_u32(bytes, 48)?,
+            list_index_count: read_u32(bytes, 52)?,
+        })
+    }
+}
+
 // -- reading helpers -------------------------------------------------------
 
 fn read_u32(bytes: &[u8], at: u32) -> Result<u32> {
@@ -1411,6 +1435,24 @@ fn read_slice(bytes: &[u8], at: u32, len: u32) -> Result<&[u8]> {
     Ok(&bytes[start..end])
 }
 
+fn wire_address(base: u32, offset: u32, index: u32, width: u32) -> Result<u32> {
+    index
+        .checked_mul(width)
+        .and_then(|relative| relative.checked_add(offset))
+        .and_then(|relative| base.checked_add(relative))
+        .ok_or_else(|| PatchError::gff(5, "GFF table or field offset exceeds the format limit."))
+}
+
+fn require_span(at: u32, size: u32, base: u32, count: u32, width: u32) -> Result<()> {
+    if at < base || wire_address(at, size, 0, 1)? > wire_address(base, 0, count, width)? {
+        return Err(PatchError::gff(
+            5,
+            "GFF reference extends outside its source table.",
+        ));
+    }
+    Ok(())
+}
+
 /// Read a structure and everything beneath it.
 fn read_struct(
     bytes: &[u8],
@@ -1418,6 +1460,7 @@ fn read_struct(
     at: u32,
     depth: u32,
     options: &GffParseOptions,
+    source_fields: &mut Option<Vec<u32>>,
 ) -> Result<GffStruct> {
     // Structures nest, and a corrupt file could point a structure at itself.
     if depth > 256 {
@@ -1427,6 +1470,15 @@ fn read_struct(
         ));
     }
 
+    if source_fields.is_some() {
+        require_span(
+            at,
+            STRUCT_ENTRY_SIZE,
+            header.struct_offset,
+            header.struct_count,
+            STRUCT_ENTRY_SIZE,
+        )?;
+    }
     let type_id = read_u32(bytes, at)?;
     let data_or_offset = read_u32(bytes, at + 4)?;
     let field_count = read_u32(bytes, at + 8)?;
@@ -1436,19 +1488,29 @@ fn read_struct(
         fields: Vec::new(),
     };
 
-    if field_count == 1 {
-        let field_at = header.field_offset + data_or_offset * FIELD_ENTRY_SIZE;
-        result.add_field(read_field(bytes, header, field_at, depth, options)?);
-    } else if field_count > 1 {
-        for i in 0..field_count {
-            let index_at = header.field_index_offset + data_or_offset + i * 4;
-            let field_index = read_u32(bytes, index_at)?;
-            let field_at = header.field_offset + field_index * FIELD_ENTRY_SIZE;
-            // Use add_field so duplicate labels (e.g. six identical SoundExists
-            // entries in some DLG structs) collapse the way HoloPatcher/PyKotor
-            // does — otherwise a load/save cycle keeps the bloat and the file
-            // no longer matches a Holo rewrite of the same tree.
-            result.add_field(read_field(bytes, header, field_at, depth, options)?);
+    for i in 0..field_count {
+        let field_index = if field_count == 1 {
+            data_or_offset
+        } else {
+            let index_at = wire_address(header.field_index_offset, data_or_offset, i, 4)?;
+            if source_fields.is_some() {
+                require_span(
+                    index_at,
+                    4,
+                    header.field_index_offset,
+                    header.field_index_count,
+                    1,
+                )?;
+            }
+            read_u32(bytes, index_at)?
+        };
+        let field_at = wire_address(header.field_offset, 0, field_index, FIELD_ENTRY_SIZE)?;
+        let field = read_field(bytes, header, field_at, depth, options, source_fields)?;
+        if source_fields.is_some() {
+            result.fields.push(field);
+        } else {
+            // Historical Delphi/Holo-compatible decoding keeps the first label.
+            result.add_field(field);
         }
     }
 
@@ -1462,10 +1524,24 @@ fn read_field(
     at: u32,
     depth: u32,
     options: &GffParseOptions,
+    source_fields: &mut Option<Vec<u32>>,
 ) -> Result<GffField> {
+    if source_fields.is_some() {
+        require_span(
+            at,
+            FIELD_ENTRY_SIZE,
+            header.field_offset,
+            header.field_count,
+            FIELD_ENTRY_SIZE,
+        )?;
+    }
     let type_code = read_u32(bytes, at)?;
     let label_index = read_u32(bytes, at + 4)?;
     let data_or_offset = read_u32(bytes, at + 8)?;
+
+    if let Some(fields) = source_fields {
+        fields.push(at);
+    }
 
     let value = match type_code {
         field_type::BYTE => FieldValue::Byte(read_u8(bytes, at + 8)?),
@@ -1476,25 +1552,78 @@ fn read_field(
         field_type::INT => FieldValue::Int(data_or_offset as i32),
         field_type::FLOAT => FieldValue::Float(f32::from_bits(data_or_offset)),
         field_type::STRUCT => {
-            let struct_at = header.struct_offset + data_or_offset * STRUCT_ENTRY_SIZE;
-            FieldValue::Struct(read_struct(bytes, header, struct_at, depth + 1, options)?)
+            let struct_at =
+                wire_address(header.struct_offset, 0, data_or_offset, STRUCT_ENTRY_SIZE)?;
+            FieldValue::Struct(read_struct(
+                bytes,
+                header,
+                struct_at,
+                depth + 1,
+                options,
+                source_fields,
+            )?)
         }
         field_type::LIST => {
-            let list_at = header.list_index_offset + data_or_offset;
+            let list_at = wire_address(header.list_index_offset, data_or_offset, 0, 1)?;
+            if source_fields.is_some() {
+                require_span(
+                    list_at,
+                    4,
+                    header.list_index_offset,
+                    header.list_index_count,
+                    1,
+                )?;
+            }
             let count = read_u32(bytes, list_at)?;
+            let indices_at = wire_address(list_at, 4, 0, 1)?;
+            let indices_size = wire_address(0, 0, count, 4)?;
+            if source_fields.is_some() {
+                require_span(
+                    indices_at,
+                    indices_size,
+                    header.list_index_offset,
+                    header.list_index_count,
+                    1,
+                )?;
+            }
+            read_slice(bytes, indices_at, indices_size)?;
             let mut items = Vec::with_capacity(count as usize);
             for i in 0..count {
-                let index_at = list_at + 4 + i * 4;
+                let index_at = wire_address(indices_at, 0, i, 4)?;
                 let struct_index = read_u32(bytes, index_at)?;
-                let struct_at = header.struct_offset + struct_index * STRUCT_ENTRY_SIZE;
-                items.push(read_struct(bytes, header, struct_at, depth + 1, options)?);
+                let struct_at =
+                    wire_address(header.struct_offset, 0, struct_index, STRUCT_ENTRY_SIZE)?;
+                items.push(read_struct(
+                    bytes,
+                    header,
+                    struct_at,
+                    depth + 1,
+                    options,
+                    source_fields,
+                )?);
             }
             FieldValue::List(items)
         }
-        _ => read_complex(bytes, header, type_code, data_or_offset, options)?,
+        _ if source_fields.is_some() => {
+            let data = read_slice(bytes, header.field_data_offset, header.field_data_count)?;
+            read_complex(data, type_code, data_or_offset, options)?
+        }
+        _ => {
+            let at = wire_address(header.field_data_offset, data_or_offset, 0, 1)?;
+            read_complex(bytes, type_code, at, options)?
+        }
     };
 
-    let label_at = header.label_offset + label_index * LABEL_ENTRY_SIZE;
+    let label_at = wire_address(header.label_offset, 0, label_index, LABEL_ENTRY_SIZE)?;
+    if source_fields.is_some() {
+        require_span(
+            label_at,
+            LABEL_ENTRY_SIZE,
+            header.label_offset,
+            header.label_count,
+            LABEL_ENTRY_SIZE,
+        )?;
+    }
     let mut label_raw = [0u8; 16];
     if let Ok(slice) = read_slice(bytes, label_at, 16) {
         label_raw.copy_from_slice(slice);
@@ -1506,13 +1635,10 @@ fn read_field(
 /// Read a value stored in the field data block.
 fn read_complex(
     bytes: &[u8],
-    header: &Header,
     type_code: u32,
-    offset: u32,
+    at: u32,
     options: &GffParseOptions,
 ) -> Result<FieldValue> {
-    let at = header.field_data_offset + offset;
-
     match type_code {
         field_type::DWORD64 => {
             let mut raw = [0u8; 8];
@@ -1533,7 +1659,7 @@ fn read_complex(
         }
         field_type::EXO_STRING => {
             let size = read_u32(bytes, at)?;
-            let raw = read_slice(bytes, at + 4, size)?;
+            let raw = read_slice(bytes, wire_address(at, 4, 0, 1)?, size)?;
             Ok(FieldValue::ExoString(latin1::decode(raw)))
         }
         field_type::RESREF => {
@@ -1544,25 +1670,26 @@ fn read_complex(
                     "Error loading CResRef field, string is too long!",
                 ));
             }
-            let raw = read_slice(bytes, at + 1, size as u32)?;
+            let raw = read_slice(bytes, wire_address(at, 1, 0, 1)?, size as u32)?;
             Ok(FieldValue::ResRef(latin1::decode(raw)))
         }
         field_type::EXO_LOC_STRING => {
             let byte_size = read_u32(bytes, at)?;
-            let strref = read_u32(bytes, at + 4)?;
-            let count = read_u32(bytes, at + 8)?;
+            let strref = read_u32(bytes, wire_address(at, 4, 0, 1)?)?;
+            let count = read_u32(bytes, wire_address(at, 8, 0, 1)?)?;
 
+            let mut cursor = wire_address(at, 12, 0, 1)?;
+            read_slice(bytes, cursor, wire_address(0, 0, count, 8)?)?;
             let mut substrings = Vec::with_capacity(count as usize);
-            let mut cursor = at + 12;
             for _ in 0..count {
                 let string_id = read_u32(bytes, cursor)? as i32;
-                let length = read_u32(bytes, cursor + 4)?;
-                let raw = read_slice(bytes, cursor + 8, length)?;
+                let length = read_u32(bytes, wire_address(cursor, 4, 0, 1)?)?;
+                let raw = read_slice(bytes, wire_address(cursor, 8, 0, 1)?, length)?;
                 substrings.push(SubString {
                     string_id,
                     text: latin1::decode(raw),
                 });
-                cursor += 8 + length;
+                cursor = wire_address(cursor, 8, length, 1)?;
             }
 
             Ok(FieldValue::ExoLocString(ExoLocString {
@@ -1573,25 +1700,27 @@ fn read_complex(
         }
         field_type::VOID => {
             let size = read_u32(bytes, at)?;
-            Ok(FieldValue::Void(read_slice(bytes, at + 4, size)?.to_vec()))
+            Ok(FieldValue::Void(
+                read_slice(bytes, wire_address(at, 4, 0, 1)?, size)?.to_vec(),
+            ))
         }
         field_type::ORIENTATION => {
             let mut values = [0f32; 4];
             for (i, slot) in values.iter_mut().enumerate() {
-                *slot = f32::from_bits(read_u32(bytes, at + (i as u32) * 4)?);
+                *slot = f32::from_bits(read_u32(bytes, wire_address(at, 0, i as u32, 4)?)?);
             }
             Ok(FieldValue::Orientation(values))
         }
         field_type::POSITION => {
             let mut values = [0f32; 3];
             for (i, slot) in values.iter_mut().enumerate() {
-                *slot = f32::from_bits(read_u32(bytes, at + (i as u32) * 4)?);
+                *slot = f32::from_bits(read_u32(bytes, wire_address(at, 0, i as u32, 4)?)?);
             }
             Ok(FieldValue::Position(values))
         }
         field_type::STRREF if options.accept_strref => {
             let byte_size = read_u32(bytes, at)?;
-            let value = read_u32(bytes, at + 4)? as i32;
+            let value = read_u32(bytes, wire_address(at, 4, 0, 1)?)? as i32;
             Ok(FieldValue::StrRef { byte_size, value })
         }
         other => Err(PatchError::gff(
@@ -1763,73 +1892,7 @@ impl Writer<'_> {
         let relative = at - self.header.field_data_offset;
         self.next_data_offset += value.data_size();
 
-        let mut cursor = at as usize;
-
-        match value {
-            FieldValue::Dword64(raw) => {
-                self.out[cursor..cursor + 8].copy_from_slice(raw);
-            }
-            FieldValue::Int64(v) => {
-                self.out[cursor..cursor + 8].copy_from_slice(&v.to_le_bytes());
-            }
-            FieldValue::Double(v) => {
-                self.out[cursor..cursor + 8].copy_from_slice(&v.to_le_bytes());
-            }
-            FieldValue::ExoString(s) => {
-                let encoded = latin1::encode(s);
-                put_u32(self.out, cursor, encoded.len() as u32);
-                cursor += 4;
-                self.out[cursor..cursor + encoded.len()].copy_from_slice(&encoded);
-            }
-            FieldValue::ResRef(s) => {
-                let encoded = latin1::encode(s);
-                self.out[cursor] = encoded.len() as u8;
-                cursor += 1;
-                self.out[cursor..cursor + encoded.len()].copy_from_slice(&encoded);
-            }
-            FieldValue::ExoLocString(loc) => {
-                put_u32(self.out, cursor, loc.byte_size);
-                put_u32(self.out, cursor + 4, loc.strref);
-                put_u32(self.out, cursor + 8, loc.substrings.len() as u32);
-                cursor += 12;
-
-                for sub in &loc.substrings {
-                    let encoded = latin1::encode(&sub.text);
-                    put_u32(self.out, cursor, sub.string_id as u32);
-                    put_u32(self.out, cursor + 4, encoded.len() as u32);
-                    cursor += 8;
-                    self.out[cursor..cursor + encoded.len()].copy_from_slice(&encoded);
-                    cursor += encoded.len();
-                }
-            }
-            FieldValue::Void(data) => {
-                put_u32(self.out, cursor, data.len() as u32);
-                cursor += 4;
-                self.out[cursor..cursor + data.len()].copy_from_slice(data);
-            }
-            FieldValue::Orientation(values) => {
-                for v in values {
-                    put_u32(self.out, cursor, v.to_bits());
-                    cursor += 4;
-                }
-            }
-            FieldValue::Position(values) => {
-                for v in values {
-                    put_u32(self.out, cursor, v.to_bits());
-                    cursor += 4;
-                }
-            }
-            FieldValue::StrRef { byte_size, value } => {
-                put_u32(self.out, cursor, *byte_size);
-                put_u32(self.out, cursor + 4, *value as u32);
-            }
-            _ => {
-                return Err(PatchError::gff(
-                    5,
-                    "Attempted to write a simple value into the field data block.",
-                ))
-            }
-        }
+        encode_complex(&mut self.out[at as usize..], value)?;
 
         Ok(relative)
     }
@@ -1853,6 +1916,77 @@ impl Writer<'_> {
     }
 }
 
+fn encode_complex(out: &mut [u8], value: &FieldValue) -> Result<()> {
+    let mut cursor = 0;
+
+    match value {
+        FieldValue::Dword64(raw) => {
+            out[cursor..cursor + 8].copy_from_slice(raw);
+        }
+        FieldValue::Int64(v) => {
+            out[cursor..cursor + 8].copy_from_slice(&v.to_le_bytes());
+        }
+        FieldValue::Double(v) => {
+            out[cursor..cursor + 8].copy_from_slice(&v.to_le_bytes());
+        }
+        FieldValue::ExoString(s) => {
+            let encoded = latin1::encode(s);
+            put_u32(out, cursor, encoded.len() as u32);
+            cursor += 4;
+            out[cursor..cursor + encoded.len()].copy_from_slice(&encoded);
+        }
+        FieldValue::ResRef(s) => {
+            let encoded = latin1::encode(s);
+            out[cursor] = encoded.len() as u8;
+            cursor += 1;
+            out[cursor..cursor + encoded.len()].copy_from_slice(&encoded);
+        }
+        FieldValue::ExoLocString(loc) => {
+            put_u32(out, cursor, loc.byte_size);
+            put_u32(out, cursor + 4, loc.strref);
+            put_u32(out, cursor + 8, loc.substrings.len() as u32);
+            cursor += 12;
+
+            for sub in &loc.substrings {
+                let encoded = latin1::encode(&sub.text);
+                put_u32(out, cursor, sub.string_id as u32);
+                put_u32(out, cursor + 4, encoded.len() as u32);
+                cursor += 8;
+                out[cursor..cursor + encoded.len()].copy_from_slice(&encoded);
+                cursor += encoded.len();
+            }
+        }
+        FieldValue::Void(data) => {
+            put_u32(out, cursor, data.len() as u32);
+            cursor += 4;
+            out[cursor..cursor + data.len()].copy_from_slice(data);
+        }
+        FieldValue::Orientation(values) => {
+            for v in values {
+                put_u32(out, cursor, v.to_bits());
+                cursor += 4;
+            }
+        }
+        FieldValue::Position(values) => {
+            for v in values {
+                put_u32(out, cursor, v.to_bits());
+                cursor += 4;
+            }
+        }
+        FieldValue::StrRef { byte_size, value } => {
+            put_u32(out, cursor, *byte_size);
+            put_u32(out, cursor + 4, *value as u32);
+        }
+        _ => {
+            return Err(PatchError::gff(
+                5,
+                "Attempted to write a simple value into the field data block.",
+            ))
+        }
+    }
+    Ok(())
+}
+
 fn put_u32(out: &mut [u8], at: usize, value: u32) {
     out[at..at + 4].copy_from_slice(&value.to_le_bytes());
 }
@@ -1860,6 +1994,89 @@ fn put_u32(out: &mut [u8], at: usize, value: u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn source_edit_preserves_padding_and_trailing_bytes() {
+        let mut source = sample().to_bytes().unwrap();
+        let header = Header::read(&source).unwrap();
+        let charges_at = header.field_offset as usize + 3 * FIELD_ENTRY_SIZE as usize + 8;
+        source[charges_at + 1..charges_at + 4].copy_from_slice(b"pad");
+        source.extend_from_slice(b"tail");
+
+        let mut document = GffDocument::parse(&source, "item.uti").unwrap();
+        assert_eq!(
+            document.to_bytes_with(GffWriteMode::Preserve).unwrap(),
+            source
+        );
+        document.file_mut().root.field_mut("Charges").unwrap().value = FieldValue::Byte(5);
+        let output = document.to_bytes_with(GffWriteMode::Preserve).unwrap();
+        let mut expected = source.clone();
+        expected[charges_at] = 5;
+        assert_eq!(output, expected);
+
+        document.file_mut().root.field_mut("Tag").unwrap().value =
+            FieldValue::ExoString("different size".into());
+        assert!(document.to_bytes_with(GffWriteMode::Preserve).is_err());
+        let output = document.to_bytes().unwrap();
+        assert_eq!(
+            GffFile::parse(&output, "item.uti")
+                .unwrap()
+                .root
+                .field("Tag")
+                .unwrap()
+                .value,
+            FieldValue::ExoString("different size".into())
+        );
+    }
+
+    #[test]
+    fn shared_field_entries_reject_conflicting_edits() {
+        let mut file = GffFile::new_file("UTI ", "item.uti");
+        file.root
+            .add_field(GffField::new("Value", FieldValue::Int(12)));
+        file.root
+            .add_field(GffField::new("Other", FieldValue::Int(33)));
+        let mut source = file.to_bytes().unwrap();
+        let header = Header::read(&source).unwrap();
+        put_u32(&mut source, header.field_index_offset as usize + 4, 0);
+        assert_eq!(GffFile::parse(&source, "item.uti").unwrap().root.len(), 1);
+
+        let mut document = GffDocument::parse(&source, "item.uti").unwrap();
+        assert_eq!(document.file().root.len(), 2);
+        assert_eq!(
+            document.to_bytes_with(GffWriteMode::Preserve).unwrap(),
+            source
+        );
+        document.file_mut().root.fields_mut()[0].value = FieldValue::Int(77);
+        assert!(document.to_bytes_with(GffWriteMode::Preserve).is_err());
+        let rebuilt = document.to_bytes_with(GffWriteMode::Rebuild).unwrap();
+        let rebuilt = GffDocument::parse(&rebuilt, "item.uti").unwrap();
+        assert_eq!(rebuilt.file().root.fields()[0].value, FieldValue::Int(77));
+        assert_eq!(rebuilt.file().root.fields()[1].value, FieldValue::Int(12));
+
+        document.file_mut().root.fields_mut()[1].value = FieldValue::Int(77);
+        let output = document.to_bytes_with(GffWriteMode::Preserve).unwrap();
+        let mut expected = source;
+        put_u32(&mut expected, header.field_offset as usize + 8, 77);
+        assert_eq!(output, expected);
+    }
+
+    #[test]
+    fn rebuild_rejects_stale_localized_string_length() {
+        let source = sample().to_bytes().unwrap();
+        let mut document = GffDocument::parse(&source, "item.uti").unwrap();
+        let FieldValue::ExoLocString(loc) = &mut document
+            .file_mut()
+            .root
+            .field_mut("LocalizedName")
+            .unwrap()
+            .value
+        else {
+            panic!("expected localized name");
+        };
+        loc.byte_size = 0;
+        assert!(document.to_bytes_with(GffWriteMode::Rebuild).is_err());
+    }
 
     fn sample() -> GffFile {
         let mut file = GffFile::new_file("UTI ", "item.uti");
