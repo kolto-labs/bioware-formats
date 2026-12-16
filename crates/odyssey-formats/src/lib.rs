@@ -5,6 +5,7 @@ pub use aurora_formats::{erf_v1, error, fsutil, gff, latin1, ltr, strtok, text, 
 pub mod audio;
 pub mod dlg;
 pub mod erf;
+pub mod gvt;
 pub mod keybif;
 pub mod lip;
 pub mod lyt;
