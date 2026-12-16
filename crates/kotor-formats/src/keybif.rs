@@ -57,8 +57,9 @@ pub struct KeyBif {
 /// # Errors
 ///
 /// Returns the crate's [`PatchError`] (`GEN-1`) for invalid paths/resrefs,
-/// duplicate paths or `(resref, type)` identities ignoring ASCII case (across
-/// all archives), or counts/sizes/offsets that exceed their on-disk widths.
+/// duplicate or file/directory-conflicting paths, duplicate `(resref, type)`
+/// identities ignoring ASCII case (across all archives), or counts/sizes/offsets
+/// that exceed their on-disk widths.
 /// The same resref with different resource types is permitted.
 pub fn encode(archives: &[BifArchive<'_>]) -> Result<KeyBif> {
     if archives.len() > MAX_ARCHIVES {
@@ -103,6 +104,19 @@ pub fn encode(archives: &[BifArchive<'_>]) -> Result<KeyBif> {
             size = sum(size, resource.data.len())?;
         }
         bif_sizes.push(size);
+    }
+
+    // A BIF cannot also be a parent directory of another BIF. Check the full
+    // set so declaration order and path casing cannot hide the conflict.
+    for path in &seen_paths {
+        for (at, _) in path.match_indices('\\') {
+            if seen_paths.contains(&path[..at]) {
+                return Err(invalid(format!(
+                    "archive path is also a directory: {}",
+                    &path[..at]
+                )));
+            }
+        }
     }
 
     let names_at = table_end(KEY_HEADER, archives.len(), FILE_ENTRY)?;
@@ -199,11 +213,14 @@ fn archive_path(path: &str) -> Result<String> {
             .split('.')
             .next()
             .unwrap_or_default()
+            .trim_end_matches(' ')
             .to_ascii_lowercase();
-        let device = matches!(stem.as_str(), "con" | "prn" | "aux" | "nul")
-            || (stem.len() == 4
-                && (stem.starts_with("com") || stem.starts_with("lpt"))
-                && matches!(stem.as_bytes()[3], b'1'..=b'9'));
+        let device = matches!(
+            stem.as_str(),
+            "con" | "prn" | "aux" | "nul" | "conin$" | "conout$"
+        ) || (stem.len() == 4
+            && (stem.starts_with("com") || stem.starts_with("lpt"))
+            && matches!(stem.as_bytes()[3], b'1'..=b'9'));
         if part.is_empty() || part.ends_with(['.', ' ']) || device {
             return Err(invalid(format!("unsafe archive path: {path:?}")));
         }
