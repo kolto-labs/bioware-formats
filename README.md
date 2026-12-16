@@ -53,6 +53,9 @@ and rejects unsafe paths, duplicate identities and format overflows. The
 binary 2DA writer also supports tables with zero rows, writing an empty data
 pool after the column labels and row count.
 
+`odyssey_formats::mdl` writes static PC Odyssey MDL/MDX models from indexed
+textured geometry, with a separate UV layer for optional lightmaps.
+
 `odyssey_formats::pth::PathGraph` reads and writes ordered navigation points and
 directed edges for both KotOR editions. The writer creates contiguous connection
 ranges. Use the generic GFF API to retain fields outside the path graph.
