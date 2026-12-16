@@ -2,12 +2,63 @@
 //!
 //! Offsets start at 13 (after the NCS header). Sizes come from `kotor-ncs-isa`.
 
-use kotor_ncs::{ActionTable, Arg, Instruction};
+use kotor_ncs::{ActionSig, ActionTable, Arg, Instruction, ParamSig, Ty};
 
-/// Engine-function table for decompiler tests. kotor-ncs ships none.
+/// Only the action signatures used by the decompiler fixtures.
 #[allow(dead_code)]
 pub fn actions() -> ActionTable {
-    ActionTable::empty()
+    use Ty::{Action, Float, Int, Object, Str, Void};
+
+    let signatures: &[(_, _, _, &[_])] = &[
+        (4, "PrintInteger", Void, &[(Int, None)]),
+        (6, "AssignCommand", Void, &[(Object, None), (Action, None)]),
+        (
+            22,
+            "ActionMoveToObject",
+            Void,
+            &[(Object, None), (Int, Some("FALSE")), (Float, Some("1.0f"))],
+        ),
+        (
+            37,
+            "ActionAttack",
+            Void,
+            &[(Object, None), (Int, Some("FALSE"))],
+        ),
+        (42, "GetIsObjectValid", Int, &[(Object, None)]),
+        (166, "GetHitDice", Int, &[(Object, None)]),
+        (
+            229,
+            "GetNearestObjectByTag",
+            Object,
+            &[(Str, None), (Object, Some("OBJECT_SELF")), (Int, Some("1"))],
+        ),
+        (
+            412,
+            "ChangeToStandardFaction",
+            Void,
+            &[(Object, None), (Int, None)],
+        ),
+        (548, "GetFirstPC", Object, &[]),
+        (580, "GetGlobalNumber", Int, &[(Str, None)]),
+        (581, "SetGlobalNumber", Void, &[(Str, None), (Int, None)]),
+    ];
+
+    let mut actions = Vec::new();
+    for &(id, name, ret, params) in signatures {
+        actions.resize_with(id + 1, || None);
+        actions[id] = Some(ActionSig {
+            name: name.into(),
+            ret,
+            params: params
+                .iter()
+                .map(|&(ty, default)| ParamSig {
+                    ty,
+                    default: default.map(str::to_owned),
+                })
+                .collect(),
+        });
+    }
+    ActionTable::new(actions)
 }
 
 #[derive(Clone, Debug)]
