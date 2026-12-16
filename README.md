@@ -14,7 +14,7 @@ all read from.
 | --- | --- | --- |
 | [`kotor-ncs-isa`](crates/kotor-ncs-isa) | The NCS bytecode instruction set, as data | none |
 | [`kotor-ncs`](crates/kotor-ncs) | NCS reader/writer and DeNCS-algorithm decompiler | `kotor-ncs-isa` |
-| [`kotor-formats`](crates/kotor-formats) | GFF, 2DA, TLK, SSF, ERF/RIM readers and writers; KEY/BIF encoder | none |
+| [`kotor-formats`](crates/kotor-formats) | GFF, 2DA, TLK, SSF, ERF/RIM readers and writers; KEY/BIF and area WOK encoders | none |
 | [`kotor-diff`](crates/kotor-diff) | Compares two files and says what changed | `kotor-formats` |
 
 They are split so a consumer takes only what it needs. A script compiler can
@@ -28,6 +28,13 @@ and payloads. It preserves archive/resource order, lowercases ASCII resrefs,
 and rejects unsafe paths, duplicate identities and format overflows. The
 binary 2DA writer also supports tables with zero rows, writing an empty data
 pool after the column labels and row count.
+
+`kotor_formats::walkmesh::encode_area` writes a BWM V1.0 area WOK from
+room-local vertices, indexed triangles, and a room position. Supply one
+surface-table row per face and optional adjacent room indices on perimeter
+edges. The encoder derives planes, a spatial tree, reciprocal adjacency,
+and closed perimeter loops. Use `Surface::standard` for the default game
+materials or supply the walkability from your project's surface table.
 
 `kotor-diff` answers one question from two ends. A query tool compares resources
 structurally and can patch and merge them; an instruction-file editor needs the

@@ -22,3 +22,4 @@ pub mod ssf;
 pub mod strtok;
 pub mod tlk;
 pub mod twoda;
+pub mod walkmesh;
