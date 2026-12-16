@@ -32,6 +32,9 @@
         "kotor-ncs-isa",
         "kotor-ncs"
       ]
+    },
+    {
+      "type": "cargo-workspace"
     }
   ]
 }
