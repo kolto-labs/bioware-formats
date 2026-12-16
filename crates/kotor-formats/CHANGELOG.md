@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.2.0](https://github.com/kolto-labs/kotor-formats/compare/v0.1.0...v0.2.0) (2026-12-16)
+
+
+### Features
+
+* **formats:** write KEY/BIF archives and zero-row 2DA ([#5](https://github.com/kolto-labs/kotor-formats/issues/5)) ([44c95bf](https://github.com/kolto-labs/kotor-formats/commit/44c95bfe330d7c50aba7986d429f2a8dbe515ac5))
+
+
+### Bug Fixes
+
+* **ci:** restore workspace checks on main ([#6](https://github.com/kolto-labs/kotor-formats/issues/6)) ([c3a0a91](https://github.com/kolto-labs/kotor-formats/commit/c3a0a91048911a431b68aa475e7e95870081f01d))
+* **release:** restore MIT and synchronize the workspace lockfile ([#8](https://github.com/kolto-labs/kotor-formats/issues/8)) ([aec4505](https://github.com/kolto-labs/kotor-formats/commit/aec4505e327993d27f08e9a5bf1888811e84b9e0))
+
 ## [0.3.0](https://github.com/kolto-labs/kotor-formats/compare/v0.2.1...v0.3.0) (2026-08-31)
 
 

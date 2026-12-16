@@ -1,0 +1,8 @@
+[package]
+name = "infinity-formats"
+description = "Binary file codecs for BioWare's Infinity Engine"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true

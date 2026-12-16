@@ -14,7 +14,9 @@ all read from.
 | --- | --- | --- |
 | [`kotor-ncs-isa`](crates/kotor-ncs-isa) | The NCS bytecode instruction set, as data | none |
 | [`kotor-ncs`](crates/kotor-ncs) | NCS reader/writer and DeNCS-algorithm decompiler | `kotor-ncs-isa` |
-| [`kotor-formats`](crates/kotor-formats) | Readers and writers for GFF, 2DA, TLK, SSF, ERF/RIM, LYT and VIS, plus a KEY/BIF encoder | none |
+| [`aurora-formats`](crates/aurora-formats) | Shared GFF V3.2 and TLK V3.0 codecs | none |
+| [`odyssey-formats`](crates/odyssey-formats) | GFF, TLK, 2DA, SSF, ERF/RIM, KEY/BIF, LYT, and VIS APIs for KotOR I and II | `aurora-formats` |
+| [`kotor-formats`](crates/kotor-formats) | Compatibility re-exports and the patcher INI API | `odyssey-formats` |
 | [`kotor-diff`](crates/kotor-diff) | Compares two files and says what changed | `kotor-formats` |
 
 They are split so a consumer takes only what it needs. A script compiler can
@@ -22,7 +24,13 @@ take the instruction set alone, or `kotor-ncs` when it also needs to read
 bytecode and decompile it. A patcher takes the structured formats and not the
 bytecode. Neither side has to depend on the other.
 
-`kotor_formats::keybif::encode` creates deterministic KEY V1 / BIFF V1 files
+Use `odyssey-formats` for KotOR I and II game resources. Use
+`aurora-formats` for the shared GFF and TLK layouts. The existing
+`kotor-formats` resource paths expose the same types, so callers can migrate
+one dependency at a time when they resolve the same repository ref.
+The patcher INI API is still available at `kotor_formats::ini`.
+
+`odyssey_formats::keybif::encode` creates deterministic KEY V1 / BIFF V1 files
 from borrowed `BifArchive` and `BifResource` inputs, including empty archives
 and payloads. It preserves archive/resource order, lowercases ASCII resrefs,
 and rejects unsafe paths, duplicate identities and format overflows. The
@@ -42,13 +50,13 @@ Cargo resolves a git source once, so every dependency taken from one repository
 has to name the same ref. A consumer cannot pin each crate separately.
 
 So pin one tag and take every crate from it. A tag is a point in the whole
-repository, so whichever you name carries all three crates as they stood at that
+repository, so whichever you name carries the crates as they stood at that
 release. `vX.Y.Z` is the one to prefer; the per-crate tags name the same commits
 and exist so each changelog has somewhere to point.
 
 ```toml
-kotor-formats = { git = "https://github.com/kolto-labs/kotor-formats", tag = "v0.1.0" }
-kotor-diff = { git = "https://github.com/kolto-labs/kotor-formats", tag = "v0.1.0" }
+kotor-formats = { git = "https://github.com/kolto-labs/kotor-formats", tag = "v0.2.0" }
+kotor-diff = { git = "https://github.com/kolto-labs/kotor-formats", tag = "v0.2.0" }
 ```
 
 The crates keep their own version numbers, which do not have to match — what
