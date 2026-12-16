@@ -76,8 +76,8 @@ release. `vX.Y.Z` is the one to prefer; the per-crate tags name the same commits
 and exist so each changelog has somewhere to point.
 
 ```toml
-kotor-formats = { git = "https://github.com/kolto-labs/kotor-formats", tag = "v0.2.0" }
-kotor-diff = { git = "https://github.com/kolto-labs/kotor-formats", tag = "v0.2.0" }
+odyssey-formats = { git = "https://github.com/kolto-labs/bioware-formats", tag = "v0.4.0" }
+kotor-diff = { git = "https://github.com/kolto-labs/bioware-formats", tag = "v0.4.0" }
 ```
 
 The crates keep their own version numbers, which do not have to match — what
@@ -88,7 +88,7 @@ only by path. A version requirement would be one more thing to keep in step with
 every release, and when it fell behind it broke the published tag rather than
 anything a test would catch.
 
-The formats workspace and compatibility crate are MIT licensed. A Git tag
+The BioWare formats workspace and the compatibility crate are MIT licensed. A Git tag
 provides the pinned source for Cargo consumers. Registry publication is a
 separate release step.
 
