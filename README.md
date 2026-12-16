@@ -1,13 +1,13 @@
-# kotor-formats
+# BioWare formats workspace
 
-Readers and writers for BioWare game resources. The workspace supports game
-resources from *Knights of the Old Republic* I and II, shared layouts from
-Neverwinter Nights, Infinity TLK V1, and Dragon Age: Origins PC ERF V2.0.
+Rust libraries for reading and writing game resources from the Infinity,
+Aurora, Odyssey, and Eclipse engines. Each engine has its own crate in this
+Cargo workspace. Odyssey uses Aurora codecs for wire layouts they share.
+Infinity and Eclipse have their own codecs for the layouts listed below.
 
-Three separate tools were each carrying their own copy of this code: a mod
-installer, a compiled-script compiler, and a query tool. The same byte layouts,
-written three times, free to drift apart. These crates are the one copy they
-all read from.
+Use `odyssey-formats` for Knights of the Old Republic I and II. The
+`kotor-formats` compatibility crate exposes the same resource types under
+the original Rust import paths and also provides the patcher INI API.
 
 ## Crates
 
@@ -15,12 +15,12 @@ all read from.
 | --- | --- | --- |
 | [`kotor-ncs-isa`](crates/kotor-ncs-isa) | The NCS bytecode instruction set, as data | none |
 | [`kotor-ncs`](crates/kotor-ncs) | NCS reader/writer and DeNCS-algorithm decompiler | `kotor-ncs-isa` |
-| [`aurora-formats`](crates/aurora-formats) | Shared GFF V3.2, TLK V3.0, and LTR V1.0 codecs | none |
-| [`odyssey-formats`](crates/odyssey-formats) | GFF, TLK, LTR, 2DA, SSF, ERF/RIM, KEY/BIF, LIP, LYT, VIS, and area WOK APIs for KotOR I and II | `aurora-formats` |
+| [`aurora-formats`](crates/aurora-formats) | GFF V3.2, TLK V3.0, LTR V1.0, TXI, BMU, ERF V1.0, and KEY/BIFF V1, including Neverwinter Nights: Enhanced Edition KEY/BIFF authoring | none |
+| [`odyssey-formats`](crates/odyssey-formats) | KotOR I and II resource codecs, including RIM, 2DA, SSF, LIP, LYT, VIS, TPC, area WOK, and Odyssey audio containers. Reuses the shared Aurora codecs. | `aurora-formats` |
 | [`kotor-formats`](crates/kotor-formats) | Compatibility re-exports and the patcher INI API | `odyssey-formats` |
 | [`kotor-diff`](crates/kotor-diff) | Compares two files and says what changed | `kotor-formats` |
-| [`infinity-formats`](crates/infinity-formats) | Baldur's Gate-family TLK V1 codec | none |
-| [`eclipse-formats`](crates/eclipse-formats) | Dragon Age ERF V2.0 and GFF V4.0 template and scalar editing | none |
+| [`infinity-formats`](crates/infinity-formats) | Infinity Engine TLK V1 and plaintext 2DA V1.0 | none |
+| [`eclipse-formats`](crates/eclipse-formats) | Uncompressed Dragon Age: Origins PC ERF V2.0 and GFF V4.0 template inspection and inline root scalar editing | none |
 
 They are split so a consumer takes only what it needs. A script compiler can
 take the instruction set alone, or `kotor-ncs` when it also needs to read
@@ -53,13 +53,6 @@ and rejects unsafe paths, duplicate identities and format overflows. The
 binary 2DA writer also supports tables with zero rows, writing an empty data
 pool after the column labels and row count.
 
-`odyssey_formats::walkmesh::encode_area` writes a BWM V1.0 area WOK from
-room-local vertices, indexed triangles, and a room position. Supply one
-surface-table row per face and optional adjacent room indices on perimeter
-edges. The encoder derives planes, a spatial tree, reciprocal adjacency,
-and closed perimeter loops. Use `Surface::standard` for the default game
-materials or supply the walkability from your project's surface table.
-
 `odyssey_formats::lip::LipFile` reads and writes standalone Odyssey LIP V1.0
 resources. It preserves finite duration and timestamp values, keyframe order,
 and every shape byte. The parser rejects trailing bytes after the declared
@@ -83,8 +76,8 @@ release. `vX.Y.Z` is the one to prefer; the per-crate tags name the same commits
 and exist so each changelog has somewhere to point.
 
 ```toml
-kotor-formats = { git = "https://github.com/kolto-labs/kotor-formats", tag = "v0.2.0" }
-kotor-diff = { git = "https://github.com/kolto-labs/kotor-formats", tag = "v0.2.0" }
+odyssey-formats = { git = "https://github.com/kolto-labs/bioware-formats", tag = "v0.4.0" }
+kotor-diff = { git = "https://github.com/kolto-labs/bioware-formats", tag = "v0.4.0" }
 ```
 
 The crates keep their own version numbers, which do not have to match — what
@@ -95,7 +88,7 @@ only by path. A version requirement would be one more thing to keep in step with
 every release, and when it fell behind it broke the published tag rather than
 anything a test would catch.
 
-The formats workspace and compatibility crate are MIT licensed. A Git tag
+The BioWare formats workspace and the compatibility crate are MIT licensed. A Git tag
 provides the pinned source for Cargo consumers. Registry publication is a
 separate release step.
 
