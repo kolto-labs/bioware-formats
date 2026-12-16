@@ -1,0 +1,12 @@
+[package]
+name = "odyssey-formats"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+description = "Format APIs for the Odyssey games."
+
+[dependencies]
+aurora-formats = { workspace = true }
