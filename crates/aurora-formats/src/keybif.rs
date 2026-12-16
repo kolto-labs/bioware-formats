@@ -3,8 +3,8 @@
 //! This encoder creates new files; it does not load or rewrite existing ones.
 //! Archive and resource order follow the input. KEY paths use backslashes,
 //! resrefs use lowercase ASCII, and build-date/reserved fields are zero.
-//! This variant records the full BIF file size in the KEY directory. Other
-//! directory size and BIF ID conventions require a separate writer policy.
+//! The encoder supports the packed IDs and size convention used by Odyssey
+//! and the V1 directory conventions observed in Neverwinter Nights: Enhanced Edition.
 
 use std::collections::HashSet;
 
@@ -65,6 +65,32 @@ pub struct KeyBif {
 /// that exceed their on-disk widths.
 /// The same resref with different resource types is permitted.
 pub fn encode_packed_ids(archives: &[BifArchive<'_>], drive_flags: u16) -> Result<KeyBif> {
+    encode_v1(archives, drive_flags, BifConvention::PackedArchiveId)
+}
+
+/// Encode an uncompressed KEY V1 and BIFF V1 set with NWN EE directory conventions.
+///
+/// The KEY uses drive flags of zero, a filename length excluding the stored
+/// terminator, and the length of the variable-resource table in the BIF size
+/// field. BIF IDs repeat the low 12 bits of the resource index in the upper
+/// field. KEY IDs still use the archive index in their upper field.
+///
+/// Input validation and ordering follow [`encode_packed_ids`].
+pub fn encode_nwn_ee_v1(archives: &[BifArchive<'_>]) -> Result<KeyBif> {
+    encode_v1(archives, 0, BifConvention::NwnEe)
+}
+
+#[derive(Clone, Copy)]
+enum BifConvention {
+    PackedArchiveId,
+    NwnEe,
+}
+
+fn encode_v1(
+    archives: &[BifArchive<'_>],
+    drive_flags: u16,
+    convention: BifConvention,
+) -> Result<KeyBif> {
     if archives.len() > MAX_ARCHIVES {
         return Err(invalid("more than 4096 archives cannot fit a resource ID"));
     }
@@ -138,9 +164,14 @@ pub fn encode_packed_ids(archives: &[BifArchive<'_>], drive_flags: u16) -> Resul
     for (archive_index, archive) in archives.iter().enumerate() {
         let path = &paths[archive_index];
         let file_at = KEY_HEADER + archive_index * FILE_ENTRY;
-        put_u32(&mut key, file_at, bif_sizes[archive_index] as u32);
+        let table_size = archive.resources.len() * BIF_ENTRY;
+        let (declared_size, filename_size) = match convention {
+            BifConvention::PackedArchiveId => (bif_sizes[archive_index], path.len() + 1),
+            BifConvention::NwnEe => (table_size, path.len()),
+        };
+        put_u32(&mut key, file_at, declared_size as u32);
         put_u32(&mut key, file_at + 4, name_at as u32);
-        put_u16(&mut key, file_at + 8, (path.len() + 1) as u16);
+        put_u16(&mut key, file_at + 8, filename_size as u16);
         put_u16(&mut key, file_at + 10, drive_flags);
         key[name_at..name_at + path.len()].copy_from_slice(path.as_bytes());
         name_at += path.len() + 1;
@@ -149,7 +180,7 @@ pub fn encode_packed_ids(archives: &[BifArchive<'_>], drive_flags: u16) -> Resul
         bif[..8].copy_from_slice(b"BIFFV1  ");
         put_u32(&mut bif, 8, archive.resources.len() as u32);
         put_u32(&mut bif, 16, BIF_HEADER as u32);
-        let mut data_at = BIF_HEADER + archive.resources.len() * BIF_ENTRY;
+        let mut data_at = BIF_HEADER + table_size;
         for (resource_index, resource) in archive.resources.iter().enumerate() {
             let id = ((archive_index as u32) << 20) | resource_index as u32;
             let name = resource.resref.to_ascii_lowercase();
@@ -159,7 +190,11 @@ pub fn encode_packed_ids(archives: &[BifArchive<'_>], drive_flags: u16) -> Resul
             key_at += KEY_ENTRY;
 
             let entry_at = BIF_HEADER + resource_index * BIF_ENTRY;
-            put_u32(&mut bif, entry_at, id);
+            let bif_id = match convention {
+                BifConvention::PackedArchiveId => id,
+                BifConvention::NwnEe => ((resource_index as u32) << 20) | resource_index as u32,
+            };
+            put_u32(&mut bif, entry_at, bif_id);
             put_u32(&mut bif, entry_at + 4, data_at as u32);
             put_u32(&mut bif, entry_at + 8, resource.data.len() as u32);
             put_u32(&mut bif, entry_at + 12, u32::from(resource.resource_type));
