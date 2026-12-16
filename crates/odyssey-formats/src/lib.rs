@@ -9,6 +9,7 @@ pub mod keybif;
 pub mod lip;
 pub mod lyt;
 pub mod ssf;
+pub mod tpc;
 pub mod twoda;
 pub mod vis;
 

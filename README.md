@@ -92,6 +92,13 @@ The formats workspace and compatibility crate are MIT licensed. A Git tag
 provides the pinned source for Cargo consumers. Registry publication is a
 separate release step.
 
+## Odyssey textures
+
+`odyssey_formats::tpc` reads and writes single-layer TPC textures for KotOR I
+and II. It carries grayscale, RGB, RGBA, BC1 and BC3 mip data and preserves
+embedded TXI text. Callers provide the encoded pixels for each level.
+The API also works through `kotor_formats::tpc`.
+
 ## Audio containers
 
 `odyssey_formats::audio::Audio` identifies plain WAVE and MP3, KotOR
