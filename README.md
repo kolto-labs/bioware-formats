@@ -85,6 +85,15 @@ The formats workspace and compatibility crate are MIT licensed. A Git tag
 provides the pinned source for Cargo consumers. Registry publication is a
 separate release step.
 
+## Audio containers
+
+`odyssey_formats::audio::Audio` identifies plain WAVE and MP3, KotOR
+streamsounds WAVE, compact voice WAVE, and the legacy RIFF prefix on MP3.
+It lets callers extract the original media and replace it with media of the
+same container kind while keeping the game-specific prefix byte for byte.
+Use `aurora_formats::audio` to read or write the Aurora BMU V1.0 header.
+Sample decoding and encoding belong to the media codec used by the caller.
+
 ## Design
 
 **Round-trip behavior depends on the codec.** The KotOR editors prioritize
