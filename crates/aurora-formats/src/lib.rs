@@ -8,3 +8,4 @@ pub mod ltr;
 pub mod strtok;
 pub mod text;
 pub mod tlk;
+pub mod txi;
