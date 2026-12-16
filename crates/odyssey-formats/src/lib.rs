@@ -2,6 +2,7 @@
 
 pub use aurora_formats::{error, fsutil, gff, latin1, ltr, strtok, text, tlk, txi};
 
+pub mod audio;
 pub mod dlg;
 pub mod erf;
 pub mod keybif;
