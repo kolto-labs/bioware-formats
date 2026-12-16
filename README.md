@@ -51,6 +51,10 @@ and rejects unsafe paths, duplicate identities and format overflows. The
 binary 2DA writer also supports tables with zero rows, writing an empty data
 pool after the column labels and row count.
 
+`odyssey_formats::pth::PathGraph` reads and writes ordered navigation points and
+directed edges for both KotOR editions. The writer creates contiguous connection
+ranges. Use the generic GFF API to retain fields outside the path graph.
+
 `kotor-diff` answers one question from two ends. A query tool compares resources
 structurally and can patch and merge them; an instruction-file editor needs the
 same comparison to work out what a mod did, so it can write the instructions
