@@ -20,7 +20,7 @@ all read from.
 | [`kotor-formats`](crates/kotor-formats) | Compatibility re-exports and the patcher INI API | `odyssey-formats` |
 | [`kotor-diff`](crates/kotor-diff) | Compares two files and says what changed | `kotor-formats` |
 | [`infinity-formats`](crates/infinity-formats) | Baldur's Gate-family TLK V1 codec | none |
-| [`eclipse-formats`](crates/eclipse-formats) | Uncompressed Dragon Age: Origins PC ERF V2.0 codec | none |
+| [`eclipse-formats`](crates/eclipse-formats) | Dragon Age ERF V2.0 and GFF V4.0 template and scalar editing | none |
 
 They are split so a consumer takes only what it needs. A script compiler can
 take the instruction set alone, or `kotor-ncs` when it also needs to read
@@ -39,7 +39,9 @@ the legacy crate in consumers that still use its INI editor.
 
 Infinity and Eclipse each keep their own versioned layouts. The Infinity
 codec retains the original text bytes and packs TLK V1 string data on write.
-The Eclipse codec retains UTF-16 names, resource order, and payloads while
+Eclipse GFF V4.0 exposes struct templates and edits existing inline root
+scalars on PC, Xbox 360, and PS3. It retains all other bytes when editing.
+The ERF V2.0 codec retains UTF-16 names, resource order, and payloads while
 packing the ERF V2.0 directory and resources. Their writers preserve logical
 content and metadata. Original gaps, offsets, and padding may change.
 
