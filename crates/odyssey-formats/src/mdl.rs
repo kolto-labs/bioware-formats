@@ -1,7 +1,7 @@
 //! Author a static PC Odyssey tile model with one renderable triangle mesh.
 //! Each vertex has one unit normal and one texture coordinate. Split vertices
-//! at UV seams or hard edges. Collision, lightmaps, animation, and arbitrary
-//! node trees are outside this writer's scope.
+//! at UV seams or hard edges. Static room meshes can carry a lightmap and
+//! separate per-vertex lightmap coordinates.
 
 use std::collections::HashMap;
 use std::io::{Error, ErrorKind, Result};
@@ -17,6 +17,13 @@ pub struct Vertex {
     pub position: [f32; 3],
     pub normal: [f32; 3],
     pub uv: [f32; 2],
+}
+
+/// A lightmap resref and its per-vertex texture coordinates in mesh order.
+#[derive(Clone, Copy, Debug)]
+pub struct Lightmap<'a> {
+    pub texture: &'a str,
+    pub coordinates: &'a [[f32; 2]],
 }
 
 /// Paired resources to install under the same resref.
@@ -93,6 +100,29 @@ pub fn encode_static_mesh(
     vertices: &[Vertex],
     triangles: &[[u16; 3]],
 ) -> Result<ModelBytes> {
+    encode_mesh(edition, name, texture, vertices, triangles, None)
+}
+
+/// Encode a static mesh with a diffuse texture and a separate lightmap.
+pub fn encode_static_mesh_with_lightmap(
+    edition: Edition,
+    name: &str,
+    texture: &str,
+    vertices: &[Vertex],
+    triangles: &[[u16; 3]],
+    lightmap: Lightmap<'_>,
+) -> Result<ModelBytes> {
+    encode_mesh(edition, name, texture, vertices, triangles, Some(lightmap))
+}
+
+fn encode_mesh(
+    edition: Edition,
+    name: &str,
+    texture: &str,
+    vertices: &[Vertex],
+    triangles: &[[u16; 3]],
+    lightmap: Option<Lightmap<'_>>,
+) -> Result<ModelBytes> {
     if !resref(name) || !resref(texture) || texture.eq_ignore_ascii_case("null") {
         return Err(invalid("expected valid model and diffuse texture resrefs"));
     }
@@ -100,11 +130,26 @@ pub fn encode_static_mesh(
     {
         return Err(invalid("vertex or triangle count outside mesh limits"));
     }
-    let mut mdx = Vec::with_capacity((vertices.len() + 1) * 32);
+    if lightmap.is_some_and(|map| {
+        !resref(map.texture)
+            || map.texture.eq_ignore_ascii_case("null")
+            || map.coordinates.len() != vertices.len()
+            || !map
+                .coordinates
+                .iter()
+                .flatten()
+                .all(|value| value.is_finite())
+    }) {
+        return Err(invalid(
+            "lightmap requires a valid resref and finite UVs for every vertex",
+        ));
+    }
+    let stride = if lightmap.is_some() { 40 } else { 32 };
+    let mut mdx = Vec::with_capacity((vertices.len() + 1) * stride);
     let mut min = [f32::INFINITY; 3];
     let mut max = [f32::NEG_INFINITY; 3];
     let mut center = [0.0; 3];
-    for v in vertices {
+    for (index, v) in vertices.iter().enumerate() {
         if !v
             .position
             .iter()
@@ -123,9 +168,14 @@ pub fn encode_static_mesh(
         for x in v.position.iter().chain(&v.normal).chain(&v.uv) {
             mdx.extend(x.to_le_bytes());
         }
+        if let Some(map) = lightmap {
+            for value in map.coordinates[index] {
+                mdx.extend(value.to_le_bytes());
+            }
+        }
     }
     let guard = mdx.len();
-    mdx.resize(guard + 32, 0);
+    mdx.resize(guard + stride, 0);
     floats(&mut mdx, guard, &[1e7; 3]); // guard vertex
     let center = center.map(|x| x / vertices.len() as f64);
     let box_center = std::array::from_fn(|i| (f64::from(min[i]) + f64::from(max[i])) * 0.5);
@@ -210,7 +260,7 @@ pub fn encode_static_mesh(
     word(header, 212, u32::MAX);
     word(header, 216, u32::MAX);
     header[224] = 3;
-    word(header, 252, 32);
+    word(header, 252, stride as u32);
     word(header, 256, 0x23); // XYZ, normal, UV1
     word(header, 264, 12);
     word(header, 268, u32::MAX);
@@ -220,6 +270,13 @@ pub fn encode_static_mesh(
     }
     short(header, 304, vertices.len() as u16);
     short(header, 306, 1);
+    if let Some(map) = lightmap {
+        header[120..120 + map.texture.len()].copy_from_slice(map.texture.as_bytes());
+        word(header, 256, 0x27); // XYZ, normal, UV1, UV2
+        word(header, 276, 32);
+        short(header, 306, 2);
+        header[308] = 1;
+    }
     header[313] = 1;
     word(header, mesh_size - 4, positions as u32);
     word(out, index_pointer, indices as u32);
