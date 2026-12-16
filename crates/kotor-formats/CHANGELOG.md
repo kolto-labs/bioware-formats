@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.3.0](https://github.com/kolto-labs/kotor-formats/compare/v0.2.0...v0.3.0) (2026-12-16)
+
+
+### Features
+
+* **aurora:** edit TXI settings and font coordinates ([8dcbad4](https://github.com/kolto-labs/kotor-formats/commit/8dcbad4dd5643f4a4e08e7669e5c13b3d63dedf3))
+* **aurora:** edit TXI settings and font coordinates ([37d8001](https://github.com/kolto-labs/kotor-formats/commit/37d800115a33922d0043de127741c00d6fa758ad))
+* **aurora:** read and write NWN and KotOR LTR tables ([cfb5fc6](https://github.com/kolto-labs/kotor-formats/commit/cfb5fc6aa43e373b529fb353999959fc3eb21193))
+
 ## [0.2.0](https://github.com/kolto-labs/kotor-formats/compare/v0.1.0...v0.2.0) (2026-12-16)
 
 
