@@ -73,8 +73,8 @@ pub fn split(ins: &[Instruction]) -> Result<SplitProgram, SplitError> {
     let header = 0..hdr_end + 1;
     let conditional_header = header_is_conditional(&ins[header.clone()]);
 
-    let mut start = hdr_end + 1;
-    if start >= ins.len() {
+    let body_start = hdr_end + 1;
+    if body_start >= ins.len() {
         return Err(SplitError::NoSubroutines);
     }
 
@@ -82,7 +82,8 @@ pub fn split(ins: &[Instruction]) -> Result<SplitProgram, SplitError> {
     let mut deferred: Vec<DeferredRegion> = Vec::new();
     let mut pending: Vec<PendingBlock> = Vec::new();
 
-    for i in start..ins.len() {
+    let mut start = body_start;
+    for i in body_start..ins.len() {
         match ins[i].op {
             "STORE_STATE" => {
                 let jmp = ins
