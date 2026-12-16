@@ -13,7 +13,6 @@
 
 use kotor_ncs_isa::Operands;
 
-
 const HEADER_SIZE: usize = 13;
 const MAGIC: u8 = 0x42;
 
@@ -73,10 +72,7 @@ pub fn sniff(data: &[u8]) -> bool {
 
 pub fn read(data: &[u8]) -> Result<Ncs> {
     if data.len() < HEADER_SIZE {
-        return Err(err(format!(
-            "truncated NCS header ({} bytes)",
-            data.len()
-        )));
+        return Err(err(format!("truncated NCS header ({} bytes)", data.len())));
     }
     if !data.starts_with(b"NCS V1.0") {
         return Err(err("the data file is not an NCS V1.0 file"));
@@ -169,21 +165,26 @@ fn read_instruction(data: &[u8], offset: usize, end: usize) -> Result<(Instructi
     match kind {
         Operands::None => {}
         Operands::Copy => {
-            ins.args.push(Arg::Int(take_i32(data, &mut pos, end)? as i64));
-            ins.args.push(Arg::Int(take_u16(data, &mut pos, end)? as i64));
-        }
-        Operands::ConstInt => ins.args.push(Arg::Int(take_i32(data, &mut pos, end)? as i64)),
-        Operands::ConstFloat => {
             ins.args
-                .push(Arg::Float(take_f32(data, &mut pos, end)? as f64))
+                .push(Arg::Int(take_i32(data, &mut pos, end)? as i64));
+            ins.args
+                .push(Arg::Int(take_u16(data, &mut pos, end)? as i64));
         }
+        Operands::ConstInt => ins
+            .args
+            .push(Arg::Int(take_i32(data, &mut pos, end)? as i64)),
+        Operands::ConstFloat => ins
+            .args
+            .push(Arg::Float(take_f32(data, &mut pos, end)? as f64)),
         Operands::ConstString => {
             let len = take_u16(data, &mut pos, end)? as usize;
             let bytes = take_bytes(data, &mut pos, end, len)?;
             ins.args
                 .push(Arg::Str(String::from_utf8_lossy(bytes).into_owned()));
         }
-        Operands::ConstObject => ins.args.push(Arg::Int(take_i32(data, &mut pos, end)? as i64)),
+        Operands::ConstObject => ins
+            .args
+            .push(Arg::Int(take_i32(data, &mut pos, end)? as i64)),
         Operands::Action => {
             let routine = take_u16(data, &mut pos, end)?;
             let argc = take_u8(data, &mut pos, end)?;
@@ -192,7 +193,9 @@ fn read_instruction(data: &[u8], offset: usize, end: usize) -> Result<(Instructi
             ins.args.push(Arg::Int(routine as i64));
             ins.args.push(Arg::Int(argc as i64));
         }
-        Operands::Offset => ins.args.push(Arg::Int(take_i32(data, &mut pos, end)? as i64)),
+        Operands::Offset => ins
+            .args
+            .push(Arg::Int(take_i32(data, &mut pos, end)? as i64)),
         Operands::Jump => {
             let rel = take_i32(data, &mut pos, end)?;
             let target = offset as i64 + rel as i64;
@@ -204,24 +207,32 @@ fn read_instruction(data: &[u8], offset: usize, end: usize) -> Result<(Instructi
             ins.args.push(Arg::Jump(target as u32));
         }
         Operands::Destruct => {
-            ins.args.push(Arg::Int(take_u16(data, &mut pos, end)? as i64));
-            ins.args.push(Arg::Int(take_i16(data, &mut pos, end)? as i64));
-            ins.args.push(Arg::Int(take_u16(data, &mut pos, end)? as i64));
+            ins.args
+                .push(Arg::Int(take_u16(data, &mut pos, end)? as i64));
+            ins.args
+                .push(Arg::Int(take_i16(data, &mut pos, end)? as i64));
+            ins.args
+                .push(Arg::Int(take_u16(data, &mut pos, end)? as i64));
         }
-        Operands::Increment => ins.args.push(Arg::Int(take_i32(data, &mut pos, end)? as i64)),
+        Operands::Increment => ins
+            .args
+            .push(Arg::Int(take_i32(data, &mut pos, end)? as i64)),
         Operands::StoreState => {
-            ins.args.push(Arg::Int(take_u32(data, &mut pos, end)? as i64));
-            ins.args.push(Arg::Int(take_u32(data, &mut pos, end)? as i64));
+            ins.args
+                .push(Arg::Int(take_u32(data, &mut pos, end)? as i64));
+            ins.args
+                .push(Arg::Int(take_u32(data, &mut pos, end)? as i64));
         }
-        Operands::StructCompare => ins.args.push(Arg::Int(take_u16(data, &mut pos, end)? as i64)),
+        Operands::StructCompare => ins
+            .args
+            .push(Arg::Int(take_u16(data, &mut pos, end)? as i64)),
     }
     Ok((ins, pos))
 }
 
 fn write_instruction(out: &mut Vec<u8>, ins: &Instruction) -> Result<()> {
-    let spec = kotor_ncs_isa::lookup_mnemonic(ins.op).ok_or_else(|| {
-        err(format!("unknown mnemonic {}", ins.op))
-    })?;
+    let spec = kotor_ncs_isa::lookup_mnemonic(ins.op)
+        .ok_or_else(|| err(format!("unknown mnemonic {}", ins.op)))?;
     out.push(spec.opcode);
     out.push(spec.qualifier);
     match spec.operands {

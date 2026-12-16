@@ -281,12 +281,12 @@ impl IniFile {
         let stored = collapse_newline_tokens(value);
 
         if let Some((start, end)) = self.section_body(section) {
-            for index in start..end {
+            for line in &mut self.lines[start..end] {
                 if let Line::Entry {
                     key: found,
                     value: slot,
                     raw,
-                } = &mut self.lines[index]
+                } = line
                 {
                     if found.eq_ignore_ascii_case(key) {
                         if *slot != stored {
@@ -330,18 +330,10 @@ impl IniFile {
     /// Where a new entry should go: after the last entry in the section, so it
     /// lands above any trailing blank lines rather than after them.
     fn insert_point(&self, start: usize, end: usize) -> usize {
-        let mut at = start;
-        for index in start..end {
-            if matches!(self.lines[index], Line::Entry { .. }) {
-                at = index + 1;
-            }
-        }
-        if at == start {
-            // No entries yet — go directly under the header.
-            start
-        } else {
-            at
-        }
+        self.lines[start..end]
+            .iter()
+            .rposition(|line| matches!(line, Line::Entry { .. }))
+            .map_or(start, |index| start + index + 1)
     }
 
     /// Remove a key. Every occurrence goes, so a duplicate cannot resurface.
@@ -396,8 +388,8 @@ impl IniFile {
         let Some((start, end)) = self.section_body(section) else {
             return;
         };
-        for index in start..end {
-            if let Line::Entry { key, raw, .. } = &mut self.lines[index] {
+        for line in &mut self.lines[start..end] {
+            if let Line::Entry { key, raw, .. } = line {
                 if key.eq_ignore_ascii_case(from) {
                     *key = to.to_string();
                     *raw = None;
