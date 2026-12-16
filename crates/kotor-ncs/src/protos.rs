@@ -56,10 +56,12 @@ pub fn infer_prototypes(
                     id,
                     sub,
                     cfgs.get(&id),
-                    &by_pos,
-                    &infos,
                     site_est.get(&id).copied().unwrap_or_default(),
-                    actions,
+                    CalleeSignatures {
+                        by_pos: &by_pos,
+                        known: &infos,
+                        actions,
+                    },
                     &mut warnings,
                 );
                 changed |= merge_info(id, next, &mut infos, &mut warnings);
@@ -137,71 +139,59 @@ fn call_graph(
 }
 
 fn tarjan_sccs(nodes: &[SubId], edges: &HashMap<SubId, Vec<SubId>>) -> Vec<Vec<SubId>> {
-    let mut index: HashMap<SubId, i32> = HashMap::new();
-    let mut lowlink: HashMap<SubId, i32> = HashMap::new();
-    let mut on_stack: HashSet<SubId> = HashSet::new();
-    let mut stack: Vec<SubId> = Vec::new();
-    let mut next_index = 0i32;
-    let mut sccs = Vec::new();
+    #[derive(Default)]
+    struct Tarjan {
+        index: HashMap<SubId, i32>,
+        lowlink: HashMap<SubId, i32>,
+        on_stack: HashSet<SubId>,
+        stack: Vec<SubId>,
+        next_index: i32,
+        sccs: Vec<Vec<SubId>>,
+    }
 
-    fn strongconnect(
-        v: SubId,
-        edges: &HashMap<SubId, Vec<SubId>>,
-        index: &mut HashMap<SubId, i32>,
-        lowlink: &mut HashMap<SubId, i32>,
-        on_stack: &mut HashSet<SubId>,
-        stack: &mut Vec<SubId>,
-        next_index: &mut i32,
-        sccs: &mut Vec<Vec<SubId>>,
-    ) {
-        index.insert(v, *next_index);
-        lowlink.insert(v, *next_index);
-        *next_index += 1;
-        stack.push(v);
-        on_stack.insert(v);
+    impl Tarjan {
+        fn strongconnect(&mut self, v: SubId, edges: &HashMap<SubId, Vec<SubId>>) {
+            self.index.insert(v, self.next_index);
+            self.lowlink.insert(v, self.next_index);
+            self.next_index += 1;
+            self.stack.push(v);
+            self.on_stack.insert(v);
 
-        for &w in edges.get(&v).map(|v| v.as_slice()).unwrap_or(&[]) {
-            if !index.contains_key(&w) {
-                strongconnect(w, edges, index, lowlink, on_stack, stack, next_index, sccs);
-                let lw = lowlink[&w];
-                let lv = lowlink[&v];
-                lowlink.insert(v, lv.min(lw));
-            } else if on_stack.contains(&w) {
-                let iw = index[&w];
-                let lv = lowlink[&v];
-                lowlink.insert(v, lv.min(iw));
-            }
-        }
-
-        if lowlink[&v] == index[&v] {
-            let mut scc = Vec::new();
-            loop {
-                let w = stack.pop().expect("tarjan stack");
-                on_stack.remove(&w);
-                scc.push(w);
-                if w == v {
-                    break;
+            for &w in edges.get(&v).map(Vec::as_slice).unwrap_or(&[]) {
+                if !self.index.contains_key(&w) {
+                    self.strongconnect(w, edges);
+                    let lw = self.lowlink[&w];
+                    let lv = self.lowlink[&v];
+                    self.lowlink.insert(v, lv.min(lw));
+                } else if self.on_stack.contains(&w) {
+                    let iw = self.index[&w];
+                    let lv = self.lowlink[&v];
+                    self.lowlink.insert(v, lv.min(iw));
                 }
             }
-            sccs.push(scc);
+
+            if self.lowlink[&v] == self.index[&v] {
+                let mut scc = Vec::new();
+                loop {
+                    let w = self.stack.pop().expect("tarjan stack");
+                    self.on_stack.remove(&w);
+                    scc.push(w);
+                    if w == v {
+                        break;
+                    }
+                }
+                self.sccs.push(scc);
+            }
         }
     }
 
+    let mut state = Tarjan::default();
     for &v in nodes {
-        if !index.contains_key(&v) {
-            strongconnect(
-                v,
-                edges,
-                &mut index,
-                &mut lowlink,
-                &mut on_stack,
-                &mut stack,
-                &mut next_index,
-                &mut sccs,
-            );
+        if !state.index.contains_key(&v) {
+            state.strongconnect(v, edges);
         }
     }
-    sccs
+    state.sccs
 }
 
 fn merge_info(
@@ -244,12 +234,9 @@ fn merge_info(
             cur.params_typed = next.params_typed;
         }
     }
-    if cur.ret == Ty::Unknown && next.ret != Ty::Unknown {
-        cur.ret = next.ret;
-        cur.ret_slots = next.ret_slots;
-        cur.ret_depth = next.ret_depth;
-        changed = true;
-    } else if cur.ret == Ty::Void && next.ret != Ty::Void && next.ret != Ty::Unknown {
+    if next.ret != Ty::Unknown
+        && (cur.ret == Ty::Unknown || (cur.ret == Ty::Void && next.ret != Ty::Void))
+    {
         cur.ret = next.ret;
         cur.ret_slots = next.ret_slots;
         cur.ret_depth = next.ret_depth;
@@ -301,15 +288,19 @@ struct BelowCp {
     slots: usize,
 }
 
+struct CalleeSignatures<'a> {
+    by_pos: &'a HashMap<u32, SubId>,
+    known: &'a HashMap<SubId, SubInfo>,
+    actions: &'a ActionTable,
+}
+
 fn infer_one(
     ins: &[Instruction],
     id: SubId,
     sub: &SubRange,
     cfg: Option<&Cfg>,
-    by_pos: &HashMap<u32, SubId>,
-    known: &HashMap<SubId, SubInfo>,
     sites: CallSiteEstimate,
-    actions: &ActionTable,
+    signatures: CalleeSignatures<'_>,
     warnings: &mut Vec<Warning>,
 ) -> SubInfo {
     let mut walk = Walk {
@@ -341,7 +332,7 @@ fn infer_one(
 
     while let Some(i) = q.pop_front() {
         let mut stack = stack_in.get(&i).cloned().unwrap_or_default();
-        apply(ins, i, &mut stack, &mut walk, by_pos, known, actions);
+        apply(ins, i, &mut stack, &mut walk, &signatures);
 
         let succs: Vec<usize> = if let Some(cfg) = cfg {
             cfg.succ.get(i).cloned().unwrap_or_default()
@@ -415,10 +406,13 @@ fn apply(
     i: usize,
     stack: &mut Vec<Slot>,
     walk: &mut Walk,
-    by_pos: &HashMap<u32, SubId>,
-    known: &HashMap<SubId, SubInfo>,
-    actions: &ActionTable,
+    signatures: &CalleeSignatures<'_>,
 ) {
+    let CalleeSignatures {
+        by_pos,
+        known,
+        actions,
+    } = *signatures;
     let inst = &ins[i];
     if let Some(effect) = typed_stack_effect(inst) {
         apply_typed_stack_effect(stack, effect);

@@ -334,6 +334,8 @@ impl TwoDaFile {
     /// `TwoDABinaryWriter` — not the narrower left/above rectangle used by some
     /// Delphi TSLPatcher builds. The two bytes after the offset grid are the
     /// data-area length (`uint16` LE), again matching PyKotor.
+    /// A zero-row table writes no row labels or offsets and a zero data-area
+    /// length, whether or not it has column labels.
     // The offset grid is addressed by row and column together, which index
     // arithmetic expresses more directly than nested iterators.
     #[allow(clippy::needless_range_loop)]
@@ -344,10 +346,10 @@ impl TwoDaFile {
                 "No 2da file has been loaded that can be saved.",
             ));
         }
-        if self.column_labels.is_empty() || self.row_labels.is_empty() {
+        if self.column_labels.is_empty() && !self.row_labels.is_empty() {
             return Err(PatchError::twoda(
                 28,
-                "The open 2da file is empty. There is no point in saving it.",
+                "A 2da file with rows must have columns.",
             ));
         }
 

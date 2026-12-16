@@ -382,7 +382,7 @@ mod tests {
         s.push(Entry::Const(Const::Int(1)));
         s.push(Entry::Const(Const::Int(2)));
         assert_eq!(s.len(), n);
-        match s.cpdownsp(-(n as i32 * 4) as i32, 4).unwrap() {
+        match s.cpdownsp(-(n as i32 * 4), 4).unwrap() {
             CpDownTarget::Return { loc } => assert_eq!(loc, n),
             other => panic!("{other:?}"),
         }

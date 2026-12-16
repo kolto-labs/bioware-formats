@@ -14,13 +14,20 @@ all read from.
 | --- | --- | --- |
 | [`kotor-ncs-isa`](crates/kotor-ncs-isa) | The NCS bytecode instruction set, as data | none |
 | [`kotor-ncs`](crates/kotor-ncs) | NCS reader/writer and DeNCS-algorithm decompiler | `kotor-ncs-isa` |
-| [`kotor-formats`](crates/kotor-formats) | GFF, 2DA, TLK, SSF, ERF/RIM, LYT and VIS readers and writers | none |
+| [`kotor-formats`](crates/kotor-formats) | Readers and writers for GFF, 2DA, TLK, SSF, ERF/RIM, LYT and VIS, plus a KEY/BIF encoder | none |
 | [`kotor-diff`](crates/kotor-diff) | Compares two files and says what changed | `kotor-formats` |
 
 They are split so a consumer takes only what it needs. A script compiler can
 take the instruction set alone, or `kotor-ncs` when it also needs to read
 bytecode and decompile it. A patcher takes the structured formats and not the
 bytecode. Neither side has to depend on the other.
+
+`kotor_formats::keybif::encode` creates deterministic KEY V1 / BIFF V1 files
+from borrowed `BifArchive` and `BifResource` inputs, including empty archives
+and payloads. It preserves archive/resource order, lowercases ASCII resrefs,
+and rejects unsafe paths, duplicate identities and format overflows. The
+binary 2DA writer also supports tables with zero rows, writing an empty data
+pool after the column labels and row count.
 
 `kotor-diff` answers one question from two ends. A query tool compares resources
 structurally and can patch and merge them; an instruction-file editor needs the
