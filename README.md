@@ -16,11 +16,11 @@ all read from.
 | [`kotor-ncs-isa`](crates/kotor-ncs-isa) | The NCS bytecode instruction set, as data | none |
 | [`kotor-ncs`](crates/kotor-ncs) | NCS reader/writer and DeNCS-algorithm decompiler | `kotor-ncs-isa` |
 | [`aurora-formats`](crates/aurora-formats) | Shared GFF V3.2, TLK V3.0, and LTR V1.0 codecs | none |
-| [`odyssey-formats`](crates/odyssey-formats) | GFF, TLK, LTR, 2DA, SSF, ERF/RIM, KEY/BIF, and LYT and VIS APIs for KotOR I and II | `aurora-formats` |
+| [`odyssey-formats`](crates/odyssey-formats) | GFF, TLK, LTR, 2DA, SSF, ERF/RIM, KEY/BIF, LIP, LYT, and VIS APIs for KotOR I and II | `aurora-formats` |
 | [`kotor-formats`](crates/kotor-formats) | Compatibility re-exports and the patcher INI API | `odyssey-formats` |
 | [`kotor-diff`](crates/kotor-diff) | Compares two files and says what changed | `kotor-formats` |
 | [`infinity-formats`](crates/infinity-formats) | Baldur's Gate-family TLK V1 codec | none |
-| [`eclipse-formats`](crates/eclipse-formats) | Uncompressed Dragon Age: Origins PC ERF V2.0 codec | none |
+| [`eclipse-formats`](crates/eclipse-formats) | Dragon Age ERF V2.0 and GFF V4.0 template and scalar editing | none |
 
 They are split so a consumer takes only what it needs. A script compiler can
 take the instruction set alone, or `kotor-ncs` when it also needs to read
@@ -39,7 +39,9 @@ the legacy crate in consumers that still use its INI editor.
 
 Infinity and Eclipse each keep their own versioned layouts. The Infinity
 codec retains the original text bytes and packs TLK V1 string data on write.
-The Eclipse codec retains UTF-16 names, resource order, and payloads while
+Eclipse GFF V4.0 exposes struct templates and edits existing inline root
+scalars on PC, Xbox 360, and PS3. It retains all other bytes when editing.
+The ERF V2.0 codec retains UTF-16 names, resource order, and payloads while
 packing the ERF V2.0 directory and resources. Their writers preserve logical
 content and metadata. Original gaps, offsets, and padding may change.
 
@@ -50,6 +52,11 @@ and payloads. It preserves archive/resource order, lowercases ASCII resrefs,
 and rejects unsafe paths, duplicate identities and format overflows. The
 binary 2DA writer also supports tables with zero rows, writing an empty data
 pool after the column labels and row count.
+
+`odyssey_formats::lip::LipFile` reads and writes standalone Odyssey LIP V1.0
+resources. It preserves finite duration and timestamp values, keyframe order,
+and every shape byte. The parser rejects trailing bytes after the declared
+keyframes. `validate_timeline` checks playback timing bounds and keyframe order.
 
 `kotor-diff` answers one question from two ends. A query tool compares resources
 structurally and can patch and merge them; an instruction-file editor needs the

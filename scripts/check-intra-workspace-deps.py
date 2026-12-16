@@ -42,6 +42,14 @@ def main() -> int:
             )
             return 1
 
+    canonical = json.loads(Path(".release-please-manifest.json").read_text())["."]
+    compatibility = next(
+        package["version"] for package in meta["packages"] if package["name"] == "kotor-formats"
+    )
+    if canonical != compatibility or canonical != Path("VERSION").read_text().strip():
+        print("Workspace release, VERSION, and kotor-formats versions differ.", file=sys.stderr)
+        return 1
+
     siblings = {package["name"] for package in meta["packages"]}
     offences = []
 
