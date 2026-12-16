@@ -14,8 +14,8 @@ all read from.
 | --- | --- | --- |
 | [`kotor-ncs-isa`](crates/kotor-ncs-isa) | The NCS bytecode instruction set, as data | none |
 | [`kotor-ncs`](crates/kotor-ncs) | NCS reader/writer and DeNCS-algorithm decompiler | `kotor-ncs-isa` |
-| [`aurora-formats`](crates/aurora-formats) | Shared GFF V3.2 and TLK V3.0 codecs | none |
-| [`odyssey-formats`](crates/odyssey-formats) | GFF, TLK, 2DA, SSF, ERF/RIM, and KEY/BIF APIs for KotOR I and II | `aurora-formats` |
+| [`aurora-formats`](crates/aurora-formats) | Shared GFF V3.2, TLK V3.0, and LTR V1.0 codecs | none |
+| [`odyssey-formats`](crates/odyssey-formats) | GFF, TLK, LTR, 2DA, SSF, ERF/RIM, and KEY/BIF APIs for KotOR I and II | `aurora-formats` |
 | [`kotor-formats`](crates/kotor-formats) | Compatibility re-exports and the patcher INI API | `odyssey-formats` |
 | [`kotor-diff`](crates/kotor-diff) | Compares two files and says what changed | `kotor-formats` |
 
@@ -25,7 +25,7 @@ bytecode and decompile it. A patcher takes the structured formats and not the
 bytecode. Neither side has to depend on the other.
 
 Use `odyssey-formats` for KotOR I and II game resources. Use
-`aurora-formats` for the shared GFF and TLK layouts. The existing
+`aurora-formats` for shared GFF, TLK, and LTR layouts. The existing
 `kotor-formats` resource paths expose the same types, so callers can migrate
 one dependency at a time when they resolve the same repository ref.
 The patcher INI API is still available at `kotor_formats::ini`.
