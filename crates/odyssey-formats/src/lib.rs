@@ -7,6 +7,7 @@ pub mod dlg;
 pub mod erf;
 pub mod gvt;
 pub mod inventory;
+pub mod jrl;
 pub mod keybif;
 pub mod lip;
 pub mod lyt;
