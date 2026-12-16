@@ -75,7 +75,7 @@ fn finite(value: f64) -> Result<f32> {
 /// the root is named `mesh`). Face adjacency uses signed 16-bit indices.
 ///
 /// ```
-/// use kotor_formats::mdl::{encode_static_mesh, Edition, Vertex};
+/// use odyssey_formats::mdl::{encode_static_mesh, Edition, Vertex};
 ///
 /// let vertices = [[0., 0.], [2., 0.], [0., 2.]].map(|[x, y]| Vertex {
 ///     position: [x, y, 0.],
@@ -170,6 +170,7 @@ pub fn encode_static_mesh(
     out[76] = 2; // geometry model
     out[80] = 2; // tile classification
     out[83] = 1; // affected by fog
+
     // The empty animation array marks the end of the packed node names.
     array(out, 88, root, 0);
     floats(out, 104, &min);
