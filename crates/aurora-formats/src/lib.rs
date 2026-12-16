@@ -5,6 +5,7 @@ pub mod erf_v1;
 pub mod error;
 pub mod fsutil;
 pub mod gff;
+pub mod jrl;
 pub mod keybif;
 pub mod latin1;
 pub mod ltr;
