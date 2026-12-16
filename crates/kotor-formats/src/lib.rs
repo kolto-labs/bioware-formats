@@ -9,16 +9,11 @@
 //! keeps comments, spacing and line endings, so an editor can change one value
 //! without rewriting the file around it.
 
-pub mod error;
-pub mod fsutil;
-pub mod latin1;
-pub mod text;
+pub use odyssey_formats::{error, fsutil, gff, latin1, strtok, text};
 
 pub mod erf;
-pub mod gff;
 pub mod ini;
 pub mod keybif;
 pub mod ssf;
-pub mod strtok;
 pub mod tlk;
 pub mod twoda;
