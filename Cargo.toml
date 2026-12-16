@@ -5,6 +5,7 @@ members = [
     "crates/kotor-ncs",
     "crates/kotor-formats",
     "crates/kotor-diff",
+    "crates/eclipse-formats",
 ]
 
 [workspace.package]
