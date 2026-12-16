@@ -65,6 +65,112 @@ impl ArchiveKind {
     }
 }
 
+/// One on-disk directory entry. Payloads can be borrowed as they are needed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ArchiveEntry<'a> {
+    pub resref: &'a [u8; 16],
+    pub res_type: u16,
+    pub offset: u32,
+    pub size: u32,
+    reserved_erf: u16,
+    reserved_rim: u16,
+}
+
+/// Validated archive directory tables with no resource payload copies.
+/// Localized description strings and payload ranges are checked by the
+/// consumers that read them.
+pub struct ArchiveDirectory<'a> {
+    kind: ArchiveKind,
+    bytes: &'a [u8],
+    keys: &'a [u8],
+    resources: &'a [u8],
+}
+
+impl<'a> ArchiveDirectory<'a> {
+    pub fn parse(bytes: &'a [u8], path: &str) -> Result<Self> {
+        let kind = match bytes.get(..8) {
+            Some(signature) if &signature[4..] == b"V1.0" => ArchiveKind::from_tag(&signature[..4]),
+            _ => None,
+        }
+        .ok_or_else(|| {
+            PatchError::erf(
+                6,
+                format!("Unable to load file \"{path}\", it does not appear to be a valid ERF file type!"),
+            )
+        })?;
+
+        let (keys, resources) = if kind.is_rim() {
+            let count = read_u32(bytes, 12)?;
+            let offset = read_u32(bytes, 16)?;
+            (
+                directory_table(bytes, offset, count, RIM_KEY_ENTRY_SIZE)?,
+                &[][..],
+            )
+        } else {
+            let count = read_u32(bytes, 16)?;
+            let keys = directory_table(bytes, read_u32(bytes, 24)?, count, ERF_KEY_ENTRY_SIZE)?;
+            let resources =
+                directory_table(bytes, read_u32(bytes, 28)?, count, ERF_RES_ENTRY_SIZE)?;
+            (keys, resources)
+        };
+        Ok(Self {
+            kind,
+            bytes,
+            keys,
+            resources,
+        })
+    }
+
+    pub fn kind(&self) -> ArchiveKind {
+        self.kind
+    }
+
+    /// Return entries in their original directory order.
+    pub fn entries(&self) -> impl ExactSizeIterator<Item = ArchiveEntry<'a>> + '_ {
+        let key_width = if self.kind.is_rim() {
+            RIM_KEY_ENTRY_SIZE
+        } else {
+            ERF_KEY_ENTRY_SIZE
+        } as usize;
+        self.keys
+            .chunks_exact(key_width)
+            .enumerate()
+            .map(|(index, key)| {
+                let read16 = |at| u16::from_le_bytes(key[at..at + 2].try_into().unwrap());
+                let (res_type, reserved_erf, reserved_rim, payload) = if self.kind.is_rim() {
+                    (read16(16), read16(18), read16(22), &key[24..32])
+                } else {
+                    let start = index * ERF_RES_ENTRY_SIZE as usize;
+                    (read16(20), read16(22), 0, &self.resources[start..start + 8])
+                };
+                ArchiveEntry {
+                    resref: key[..16].try_into().unwrap(),
+                    res_type,
+                    reserved_erf,
+                    reserved_rim,
+                    offset: u32::from_le_bytes(payload[..4].try_into().unwrap()),
+                    size: u32::from_le_bytes(payload[4..].try_into().unwrap()),
+                }
+            })
+    }
+
+    /// Borrow one resource after validating its range against the archive.
+    pub fn payload(&self, entry: ArchiveEntry<'_>) -> Result<&'a [u8]> {
+        read_slice(self.bytes, entry.offset, entry.size)
+    }
+}
+
+fn directory_table(bytes: &[u8], offset: u32, count: u32, stride: u32) -> Result<&[u8]> {
+    // A zero-count table can have an arbitrary unused pointer.
+    if count == 0 {
+        return Ok(&[]);
+    }
+    let length = count.checked_mul(stride).ok_or_else(|| {
+        PatchError::erf(6, "Archive directory size exceeds the V1.0 offset range")
+    })?;
+    read_slice(bytes, offset, length)
+}
+
 /// One localized description string attached to an archive.
 #[derive(Debug, Clone)]
 pub struct LocString {
@@ -215,22 +321,8 @@ impl ErfFile {
 
     /// Parse archive bytes.
     pub fn parse(bytes: &[u8], path: &str) -> Result<Self> {
-        if bytes.len() < 8 {
-            return Err(PatchError::erf(
-                6,
-                format!("Unable to load file \"{path}\", it does not appear to be a valid ERF file type!"),
-            ));
-        }
-
-        let kind = ArchiveKind::from_tag(&bytes[0..4]);
-        if &bytes[4..8] != b"V1.0" || kind.is_none() {
-            return Err(PatchError::erf(
-                6,
-                format!("Unable to load file \"{path}\", it does not appear to be a valid ERF file type!"),
-            ));
-        }
-
-        let kind = kind.expect("checked above");
+        let directory = ArchiveDirectory::parse(bytes, path)?;
+        let kind = directory.kind();
         let mut archive = Self {
             kind,
             path: path.to_string(),
@@ -240,68 +332,32 @@ impl ErfFile {
 
         if kind.is_rim() {
             archive.rim_unknown = read_u32(bytes, 8)?;
-            let entry_count = read_u32(bytes, 12)?;
-            let key_offset = read_u32(bytes, 16)?;
-
-            for i in 0..entry_count {
-                let at = key_offset + i * RIM_KEY_ENTRY_SIZE;
-                let resref = text::string_to_resref(&latin1::decode_nul_terminated(read_slice(
-                    bytes, at, 16,
-                )?));
-                let res_type = read_u16(bytes, at + 16)?;
-                let reserved_erf = read_u16(bytes, at + 18)?;
-                let reserved_rim = read_u16(bytes, at + 22)?;
-                let data_offset = read_u32(bytes, at + 24)?;
-                let data_size = read_u32(bytes, at + 28)?;
-
-                archive.resources.push(Resource {
-                    resref,
-                    res_type,
-                    reserved_erf,
-                    reserved_rim,
-                    data: read_slice(bytes, data_offset, data_size)?.to_vec(),
-                });
-            }
         } else {
             let loc_string_count = read_u32(bytes, 8)?;
-            let entry_count = read_u32(bytes, 16)?;
-            let loc_string_offset = read_u32(bytes, 20)?;
-            let key_offset = read_u32(bytes, 24)?;
-            let res_offset = read_u32(bytes, 28)?;
+            let offset = read_u32(bytes, 20)? as usize;
+            let mut remaining = bytes.get(offset..).unwrap_or_default();
             archive.loc_string_strref = read_u32(bytes, 40)?;
-
-            let mut cursor = loc_string_offset;
             for _ in 0..loc_string_count {
-                let language_id = read_u32(bytes, cursor)?;
-                let size = read_u32(bytes, cursor + 4)?;
-                let raw = read_slice(bytes, cursor + 8, size)?;
+                let language_id = read_u32(remaining, 0)?;
+                let size = read_u32(remaining, 4)?;
+                let raw = read_slice(remaining, 8, size)?;
                 archive.loc_strings.push(LocString {
                     language_id,
                     text: latin1::decode(raw),
                 });
-                cursor += 8 + size;
+                remaining = &remaining[8 + raw.len()..];
             }
+        }
 
-            for i in 0..entry_count {
-                let key_at = key_offset + i * ERF_KEY_ENTRY_SIZE;
-                let resref = text::string_to_resref(&latin1::decode_nul_terminated(read_slice(
-                    bytes, key_at, 16,
-                )?));
-                let res_type = read_u16(bytes, key_at + 20)?;
-                let reserved_erf = read_u16(bytes, key_at + 22)?;
-
-                let res_at = res_offset + i * ERF_RES_ENTRY_SIZE;
-                let data_offset = read_u32(bytes, res_at)?;
-                let data_size = read_u32(bytes, res_at + 4)?;
-
-                archive.resources.push(Resource {
-                    resref,
-                    res_type,
-                    reserved_erf,
-                    reserved_rim: 0,
-                    data: read_slice(bytes, data_offset, data_size)?.to_vec(),
-                });
-            }
+        for entry in directory.entries() {
+            let resref = text::string_to_resref(&latin1::decode_nul_terminated(entry.resref));
+            archive.resources.push(Resource {
+                resref,
+                res_type: entry.res_type,
+                reserved_erf: entry.reserved_erf,
+                reserved_rim: entry.reserved_rim,
+                data: directory.payload(entry)?.to_vec(),
+            });
         }
 
         Ok(archive)
@@ -713,39 +769,16 @@ fn civil_from_days(days: i64) -> (i64, u32) {
 }
 
 fn read_u32(bytes: &[u8], at: u32) -> Result<u32> {
-    let at = at as usize;
-    if at + 4 > bytes.len() {
-        return Err(PatchError::erf(
-            6,
-            "Archive ends before its directory does.",
-        ));
-    }
-    Ok(u32::from_le_bytes([
-        bytes[at],
-        bytes[at + 1],
-        bytes[at + 2],
-        bytes[at + 3],
-    ]))
-}
-
-fn read_u16(bytes: &[u8], at: u32) -> Result<u16> {
-    let at = at as usize;
-    if at + 2 > bytes.len() {
-        return Err(PatchError::erf(
-            6,
-            "Archive ends before its directory does.",
-        ));
-    }
-    Ok(u16::from_le_bytes([bytes[at], bytes[at + 1]]))
+    Ok(u32::from_le_bytes(
+        read_slice(bytes, at, 4)?.try_into().unwrap(),
+    ))
 }
 
 fn read_slice(bytes: &[u8], at: u32, len: u32) -> Result<&[u8]> {
-    let start = at as usize;
-    let end = start + len as usize;
-    if end > bytes.len() {
-        return Err(PatchError::erf(6, "Archive ends before its data does."));
-    }
-    Ok(&bytes[start..end])
+    bytes
+        .get(at as usize..)
+        .and_then(|remaining| remaining.get(..len as usize))
+        .ok_or_else(|| PatchError::erf(6, "Archive ends before its data does."))
 }
 
 fn put_u32(out: &mut [u8], at: usize, value: u32) {
@@ -945,6 +978,42 @@ mod tests {
                 .unwrap(),
             b"first payload"
         );
+    }
+
+    #[test]
+    fn directory_and_editor_share_entries_for_every_kind() {
+        for kind in [
+            ArchiveKind::Erf,
+            ArchiveKind::Mod,
+            ArchiveKind::Sav,
+            ArchiveKind::Hak,
+            ArchiveKind::Rim,
+        ] {
+            let bytes = archive_with(kind).to_bytes().unwrap();
+            let directory = ArchiveDirectory::parse(&bytes, "demo").unwrap();
+            let parsed = ErfFile::parse(&bytes, "demo").unwrap();
+            assert_eq!(directory.kind(), kind);
+            assert_eq!(directory.entries().len(), parsed.count());
+            for (entry, resource) in directory.entries().zip(parsed.resources()) {
+                assert_eq!(latin1::decode_nul_terminated(entry.resref), resource.resref);
+                assert_eq!(entry.res_type, resource.res_type);
+                let payload = directory.payload(entry).unwrap();
+                assert_eq!(payload, resource.data);
+                assert_eq!(payload.as_ptr(), bytes[entry.offset as usize..].as_ptr());
+            }
+        }
+    }
+
+    #[test]
+    fn directory_can_be_read_without_loading_missing_payload() {
+        let bytes = archive_with(ArchiveKind::Mod).to_bytes().unwrap();
+        let original = ArchiveDirectory::parse(&bytes, "demo").unwrap();
+        let offset = original.entries().next().unwrap().offset as usize;
+        let directory = ArchiveDirectory::parse(&bytes[..offset], "demo").unwrap();
+        assert_eq!(directory.entries().len(), 2);
+        let first = directory.entries().next().unwrap();
+        assert!(directory.payload(first).is_err());
+        assert!(ErfFile::parse(&bytes[..offset], "demo").is_err());
     }
 
     #[test]
