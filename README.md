@@ -14,7 +14,7 @@ all read from.
 | --- | --- | --- |
 | [`kotor-ncs-isa`](crates/kotor-ncs-isa) | The NCS bytecode instruction set, as data | none |
 | [`kotor-ncs`](crates/kotor-ncs) | NCS reader/writer and DeNCS-algorithm decompiler | `kotor-ncs-isa` |
-| [`kotor-formats`](crates/kotor-formats) | GFF, 2DA, TLK, SSF, ERF/RIM readers and writers | none |
+| [`kotor-formats`](crates/kotor-formats) | GFF, 2DA, TLK, SSF, ERF/RIM, LYT and VIS readers and writers | none |
 | [`kotor-diff`](crates/kotor-diff) | Compares two files and says what changed | `kotor-formats` |
 
 They are split so a consumer takes only what it needs. A script compiler can
@@ -54,13 +54,15 @@ anything a test would catch.
 
 ## Design
 
-**Round trips are exact.** Loading a file and saving it back without edits
+**Binary format round trips are exact.** Loading a file and saving it back without edits
 produces the same bytes. Field type tags, field-data widths, raw label bytes,
 and the padding a file happened to carry are all preserved rather than
 normalized away. A tool that rewrites a file it did not mean to change is a
 tool that corrupts saves.
 
-**Text is stored losslessly.** Bytes decode through a total, reversible
+**LYT and VIS preserve scene data with canonical ASCII output.** LYT stores rooms, tracks, obstacles, and door hooks in file order. Door hooks retain the reserved column, XYZ position, and four orientation components in file order. VIS stores outgoing visibility per observer, including zero-count records, and writes lowercase room names in lexical order. Both readers enforce declared row counts. Both writers use CRLF line endings.
+
+**Binary string fields use a lossless encoding.** Bytes decode through a total, reversible
 Latin-1 mapping, so `encode(decode(x)) == x` holds for all 256 values. Real
 CP1252 cannot promise that — five of its byte values are undefined, and any
 character outside its repertoire has nowhere to go. Presentation is a separate
