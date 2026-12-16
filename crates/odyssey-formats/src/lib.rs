@@ -1,6 +1,8 @@
 //! Odyssey format APIs for Knights of the Old Republic and The Sith Lords.
 
-pub use aurora_formats::{erf_v1, error, fsutil, gff, latin1, ltr, strtok, text, tlk, txi};
+pub use aurora_formats::{
+    bioware_dds, erf_v1, error, fsutil, gff, latin1, ltr, strtok, text, tlk, txi,
+};
 
 pub mod audio;
 pub mod dds;

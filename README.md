@@ -111,8 +111,10 @@ Use `odyssey_formats::dds` to interchange single-layer BC1 or BC3 levels with
 tools that read legacy DXT1 or DXT5 DDS. It copies the compressed blocks in
 mip order. TXI and the TPC alpha-test value stay with the source texture.
 The [Microsoft DDS interchange layout](https://learn.microsoft.com/en-us/windows/win32/direct3ddds/dds-header)
-has a four-byte signature and a 124-byte header. The native BioWare DDS
-resource uses a separate 20-byte header.
+has a four-byte signature and a 124-byte header. Use
+`aurora_formats::bioware_dds` for the compact 20-byte native resource. The
+native codec retains the alpha word, stored mip levels and any opaque bytes
+after a full mip chain. Odyssey and the compatibility crate re-export it.
 
 ## Audio containers
 

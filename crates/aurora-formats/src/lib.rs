@@ -1,6 +1,8 @@
 //! Shared Aurora-family GFF V3.2 and TLK V3.0 input and output.
 
 pub mod audio;
+pub mod bioware_dds;
+pub mod block_compression;
 pub mod erf_v1;
 pub mod error;
 pub mod fsutil;
