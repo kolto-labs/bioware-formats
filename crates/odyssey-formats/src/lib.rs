@@ -12,6 +12,7 @@ pub mod lip;
 pub mod lyt;
 pub mod mdl;
 pub mod party_table;
+pub mod pth;
 pub mod resource_type;
 pub mod ssf;
 pub mod tpc;

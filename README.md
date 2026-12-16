@@ -56,6 +56,10 @@ pool after the column labels and row count.
 `odyssey_formats::mdl` writes static PC Odyssey MDL/MDX models from indexed
 textured geometry, with a separate UV layer for optional lightmaps.
 
+`odyssey_formats::pth::PathGraph` reads and writes ordered navigation points and
+directed edges for both KotOR editions. The writer creates contiguous connection
+ranges. Use the generic GFF API to retain fields outside the path graph.
+
 `odyssey_formats::lip::LipFile` reads and writes standalone Odyssey LIP V1.0
 resources. It preserves finite duration and timestamp values, keyframe order,
 and every shape byte. The parser rejects trailing bytes after the declared

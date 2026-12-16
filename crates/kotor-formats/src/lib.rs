@@ -15,3 +15,5 @@ pub use odyssey_formats::{
 pub use odyssey_formats::{lip, lyt, mdl, tpc, vis, walkmesh};
 
 pub mod ini;
+
+pub use odyssey_formats::pth;
