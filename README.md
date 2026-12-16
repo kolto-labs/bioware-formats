@@ -16,11 +16,11 @@ all read from.
 | [`kotor-ncs-isa`](crates/kotor-ncs-isa) | The NCS bytecode instruction set, as data | none |
 | [`kotor-ncs`](crates/kotor-ncs) | NCS reader/writer and DeNCS-algorithm decompiler | `kotor-ncs-isa` |
 | [`aurora-formats`](crates/aurora-formats) | Shared GFF V3.2, TLK V3.0, and LTR V1.0 codecs | none |
-| [`odyssey-formats`](crates/odyssey-formats) | GFF, TLK, LTR, 2DA, SSF, ERF/RIM, KEY/BIF, and static MDL/MDX APIs for KotOR I and II | `aurora-formats` |
+| [`odyssey-formats`](crates/odyssey-formats) | GFF, TLK, LTR, 2DA, SSF, ERF/RIM, KEY/BIF, LIP, LYT, VIS, and static MDL/MDX APIs for KotOR I and II | `aurora-formats` |
 | [`kotor-formats`](crates/kotor-formats) | Compatibility re-exports and the patcher INI API | `odyssey-formats` |
 | [`kotor-diff`](crates/kotor-diff) | Compares two files and says what changed | `kotor-formats` |
 | [`infinity-formats`](crates/infinity-formats) | Baldur's Gate-family TLK V1 codec | none |
-| [`eclipse-formats`](crates/eclipse-formats) | Uncompressed Dragon Age: Origins PC ERF V2.0 codec | none |
+| [`eclipse-formats`](crates/eclipse-formats) | Dragon Age ERF V2.0 and GFF V4.0 template and scalar editing | none |
 
 They are split so a consumer takes only what it needs. A script compiler can
 take the instruction set alone, or `kotor-ncs` when it also needs to read
@@ -39,7 +39,9 @@ the legacy crate in consumers that still use its INI editor.
 
 Infinity and Eclipse each keep their own versioned layouts. The Infinity
 codec retains the original text bytes and packs TLK V1 string data on write.
-The Eclipse codec retains UTF-16 names, resource order, and payloads while
+Eclipse GFF V4.0 exposes struct templates and edits existing inline root
+scalars on PC, Xbox 360, and PS3. It retains all other bytes when editing.
+The ERF V2.0 codec retains UTF-16 names, resource order, and payloads while
 packing the ERF V2.0 directory and resources. Their writers preserve logical
 content and metadata. Original gaps, offsets, and padding may change.
 
@@ -50,6 +52,11 @@ and payloads. It preserves archive/resource order, lowercases ASCII resrefs,
 and rejects unsafe paths, duplicate identities and format overflows. The
 binary 2DA writer also supports tables with zero rows, writing an empty data
 pool after the column labels and row count.
+
+`odyssey_formats::lip::LipFile` reads and writes standalone Odyssey LIP V1.0
+resources. It preserves finite duration and timestamp values, keyframe order,
+and every shape byte. The parser rejects trailing bytes after the declared
+keyframes. `validate_timeline` checks playback timing bounds and keyframe order.
 
 `kotor-diff` answers one question from two ends. A query tool compares resources
 structurally and can patch and merge them; an instruction-file editor needs the
@@ -85,6 +92,22 @@ The formats workspace and compatibility crate are MIT licensed. A Git tag
 provides the pinned source for Cargo consumers. Registry publication is a
 separate release step.
 
+## Odyssey textures
+
+`odyssey_formats::tpc` reads and writes single-layer TPC textures for KotOR I
+and II. It carries grayscale, RGB, RGBA, BC1 and BC3 mip data and preserves
+embedded TXI text. Callers provide the encoded pixels for each level.
+The API also works through `kotor_formats::tpc`.
+
+## Audio containers
+
+`odyssey_formats::audio::Audio` identifies plain WAVE and MP3, KotOR
+streamsounds WAVE, compact voice WAVE, and the legacy RIFF prefix on MP3.
+It lets callers extract the original media and replace it with media of the
+same container kind while keeping the game-specific prefix byte for byte.
+Use `aurora_formats::audio` to read or write the Aurora BMU V1.0 header.
+Sample decoding and encoding belong to the media codec used by the caller.
+
 ## Design
 
 **Round-trip behavior depends on the codec.** The KotOR editors prioritize
@@ -93,7 +116,9 @@ and the padding a file happened to carry are all preserved rather than
 normalized away. A tool that rewrites a file it did not mean to change is a
 tool that corrupts saves.
 
-**Text is stored losslessly.** Bytes decode through a total, reversible
+**LYT and VIS preserve scene data with canonical ASCII output.** LYT stores rooms, tracks, obstacles, and door hooks in file order. Door hooks retain the reserved column, XYZ position, and four orientation components in file order. VIS stores outgoing visibility per observer, including zero-count records, and writes lowercase room names in lexical order. Both readers enforce declared row counts. Both writers use CRLF line endings.
+
+**Binary string fields use a lossless encoding.** Bytes decode through a total, reversible
 Latin-1 mapping, so `encode(decode(x)) == x` holds for all 256 values. Real
 CP1252 cannot promise that — five of its byte values are undefined, and any
 character outside its repertoire has nowhere to go. Presentation is a separate
