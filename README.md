@@ -1,7 +1,8 @@
 # kotor-formats
 
-Shared readers and writers for the file formats *Star Wars: Knights of the Old
-Republic* I and II keep their data in.
+Readers and writers for BioWare game resources. The workspace supports game
+resources from *Knights of the Old Republic* I and II, shared layouts from
+Neverwinter Nights, Infinity TLK V1, and Dragon Age: Origins PC ERF V2.0.
 
 Three separate tools were each carrying their own copy of this code: a mod
 installer, a compiled-script compiler, and a query tool. The same byte layouts,
@@ -18,6 +19,8 @@ all read from.
 | [`odyssey-formats`](crates/odyssey-formats) | GFF, TLK, LTR, 2DA, SSF, ERF/RIM, and KEY/BIF APIs for KotOR I and II | `aurora-formats` |
 | [`kotor-formats`](crates/kotor-formats) | Compatibility re-exports and the patcher INI API | `odyssey-formats` |
 | [`kotor-diff`](crates/kotor-diff) | Compares two files and says what changed | `kotor-formats` |
+| [`infinity-formats`](crates/infinity-formats) | Baldur's Gate-family TLK V1 codec | none |
+| [`eclipse-formats`](crates/eclipse-formats) | Uncompressed Dragon Age: Origins PC ERF V2.0 codec | none |
 
 They are split so a consumer takes only what it needs. A script compiler can
 take the instruction set alone, or `kotor-ncs` when it also needs to read
@@ -29,6 +32,17 @@ Use `odyssey-formats` for KotOR I and II game resources. Use
 `kotor-formats` resource paths expose the same types, so callers can migrate
 one dependency at a time when they resolve the same repository ref.
 The patcher INI API is still available at `kotor_formats::ini`.
+A project can depend on both public crate names while it migrates. A GFF,
+TLK, LTR, 2DA, SSF, or archive value can pass between the old and new paths
+directly when Cargo resolves both from the same Git source and ref. Keep
+the legacy crate in consumers that still use its INI editor.
+
+Infinity and Eclipse each keep their own versioned layouts. The Infinity
+codec retains the original text bytes and packs TLK V1 string data on write.
+The Eclipse codec retains UTF-16 names, resource order, and payloads while
+packing the ERF V2.0 directory and resources. Their writers preserve logical
+content and metadata. Original gaps, offsets, and padding may change.
+
 
 `odyssey_formats::keybif::encode` creates deterministic KEY V1 / BIFF V1 files
 from borrowed `BifArchive` and `BifResource` inputs, including empty archives
@@ -67,10 +81,14 @@ only by path. A version requirement would be one more thing to keep in step with
 every release, and when it fell behind it broke the published tag rather than
 anything a test would catch.
 
+The formats workspace and compatibility crate are MIT licensed. A Git tag
+provides the pinned source for Cargo consumers. Registry publication is a
+separate release step.
+
 ## Design
 
-**Round trips are exact.** Loading a file and saving it back without edits
-produces the same bytes. Field type tags, field-data widths, raw label bytes,
+**Round-trip behavior depends on the codec.** The KotOR editors prioritize
+reproducing unchanged resource bytes. Field type tags, field-data widths, raw label bytes,
 and the padding a file happened to carry are all preserved rather than
 normalized away. A tool that rewrites a file it did not mean to change is a
 tool that corrupts saves.
