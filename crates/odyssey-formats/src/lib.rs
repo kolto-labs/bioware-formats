@@ -3,6 +3,7 @@
 pub use aurora_formats::{erf_v1, error, fsutil, gff, latin1, ltr, strtok, text, tlk, txi};
 
 pub mod audio;
+pub mod dds;
 pub mod dlg;
 pub mod erf;
 pub mod gvt;

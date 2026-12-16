@@ -107,6 +107,13 @@ embedded TXI text. Callers provide the encoded pixels for each level.
 `Texture::decode_mip` decodes BC1 and BC3 levels to RGBA pixels. The API also
 works through `kotor_formats::tpc`.
 
+Use `odyssey_formats::dds` to interchange single-layer BC1 or BC3 levels with
+tools that read legacy DXT1 or DXT5 DDS. It copies the compressed blocks in
+mip order. TXI and the TPC alpha-test value stay with the source texture.
+The [Microsoft DDS interchange layout](https://learn.microsoft.com/en-us/windows/win32/direct3ddds/dds-header)
+has a four-byte signature and a 124-byte header. The native BioWare DDS
+resource uses a separate 20-byte header.
+
 ## Audio containers
 
 `odyssey_formats::audio::Audio` identifies plain WAVE and MP3, KotOR
