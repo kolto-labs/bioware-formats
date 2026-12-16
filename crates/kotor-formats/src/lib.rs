@@ -12,6 +12,6 @@ pub use odyssey_formats::{
     erf, error, fsutil, gff, keybif, latin1, ltr, ssf, strtok, text, tlk, twoda, txi,
 };
 
-pub use odyssey_formats::{lyt, vis};
+pub use odyssey_formats::{lip, lyt, vis};
 
 pub mod ini;
