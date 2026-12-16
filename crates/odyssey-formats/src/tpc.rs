@@ -2,7 +2,7 @@
 //! Mip levels are ordered from largest to smallest. The codec preserves their
 //! bytes and does not change the channel order, orientation, or compression.
 
-use std::fmt;
+use std::{borrow::Cow, fmt};
 
 const HEADER_SIZE: usize = 128;
 const RESERVED_SIZE: usize = HEADER_SIZE - 14;
@@ -71,6 +71,16 @@ impl fmt::Display for TpcError {
 }
 
 impl std::error::Error for TpcError {}
+
+/// One mip in native row order, with compressed pixels expanded to RGBA.
+#[derive(Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct DecodedMip<'a> {
+    pub width: u16,
+    pub height: u16,
+    pub format: PixelFormat,
+    pub pixels: Cow<'a, [u8]>,
+}
 
 /// A texture with one 2D image and zero or more lower-resolution levels.
 ///
@@ -174,6 +184,38 @@ impl Texture {
         Ok(bytes)
     }
 
+    /// Decode a selected mip without mutating its stored data or flipping its rows.
+    pub fn decode_mip(&self, level: usize) -> Result<DecodedMip<'_>, TpcError> {
+        let pixels = self
+            .levels
+            .get(level)
+            .ok_or(TpcError("TPC mip level does not exist"))?;
+        let max_levels = u16::BITS - self.width.max(self.height).leading_zeros();
+        if level >= max_levels as usize || self.width == 0 || self.height == 0 {
+            return Err(TpcError("TPC mip level is outside the texture's mip chain"));
+        }
+        let width = (self.width >> level).max(1);
+        let height = (self.height >> level).max(1);
+        if self.format.level_size(width, height)? != pixels.len() {
+            return Err(TpcError("TPC mip data size does not match its dimensions"));
+        }
+
+        let (format, pixels) = if self.format.is_compressed() {
+            (
+                PixelFormat::Rgba,
+                Cow::Owned(decode_blocks(pixels, self.format, width, height)?),
+            )
+        } else {
+            (self.format, Cow::Borrowed(pixels.as_slice()))
+        };
+        Ok(DecodedMip {
+            width,
+            height,
+            format,
+            pixels,
+        })
+    }
+
     fn level_sizes(&self, count: usize) -> Result<Vec<usize>, TpcError> {
         if self.width == 0 || self.height == 0 || !self.alpha_test.is_finite() {
             return Err(TpcError("invalid TPC dimensions or alpha value"));
@@ -193,6 +235,91 @@ impl Texture {
             })
             .collect()
     }
+}
+
+fn decode_blocks(
+    input: &[u8],
+    format: PixelFormat,
+    width: u16,
+    height: u16,
+) -> Result<Vec<u8>, TpcError> {
+    let size = PixelFormat::Rgba.level_size(width, height)?;
+    let mut pixels = Vec::new();
+    pixels
+        .try_reserve_exact(size)
+        .map_err(|_| TpcError("could not allocate decoded TPC mip"))?;
+    pixels.resize(size, 0);
+
+    let (width, height) = (usize::from(width), usize::from(height));
+    let columns = width.div_ceil(4);
+    let alpha_bytes = if format == PixelFormat::Bc3 { 8 } else { 0 };
+    for (index, block) in input.chunks_exact(8 + alpha_bytes).enumerate() {
+        let color = &block[alpha_bytes..];
+        let endpoint0 = u16::from_le_bytes(color[..2].try_into().unwrap());
+        let endpoint1 = u16::from_le_bytes(color[2..4].try_into().unwrap());
+        let rgba0 = expand_rgb565(endpoint0);
+        let rgba1 = expand_rgb565(endpoint1);
+        let colors = if alpha_bytes != 0 || endpoint0 > endpoint1 {
+            [
+                rgba0,
+                rgba1,
+                blend(rgba0, rgba1, 1, 3),
+                blend(rgba0, rgba1, 2, 3),
+            ]
+        } else {
+            [rgba0, rgba1, blend(rgba0, rgba1, 1, 2), [0; 4]]
+        };
+        let color_indices = u32::from_le_bytes(color[4..].try_into().unwrap());
+        let mut alpha_indices = [0; 8];
+        let mut alpha = [255; 8];
+        if alpha_bytes != 0 {
+            alpha = alpha_palette(block[0], block[1]);
+            alpha_indices[..6].copy_from_slice(&block[2..8]);
+        }
+        let alpha_indices = u64::from_le_bytes(alpha_indices);
+        let (x, y) = (4 * (index % columns), 4 * (index / columns));
+        for row in 0..(height - y).min(4) {
+            for col in 0..(width - x).min(4) {
+                let i = 4 * row + col;
+                let mut pixel = colors[((color_indices >> (2 * i)) & 3) as usize];
+                if alpha_bytes != 0 {
+                    pixel[3] = alpha[((alpha_indices >> (3 * i)) & 7) as usize];
+                }
+                let offset = 4 * ((y + row) * width + x + col);
+                pixels[offset..offset + 4].copy_from_slice(&pixel);
+            }
+        }
+    }
+    Ok(pixels)
+}
+
+fn expand_rgb565(color: u16) -> [u8; 4] {
+    let r = ((color >> 11) & 31) as u8;
+    let g = ((color >> 5) & 63) as u8;
+    let b = (color & 31) as u8;
+    [
+        (r << 3) | (r >> 2),
+        (g << 2) | (g >> 4),
+        (b << 3) | (b >> 2),
+        255,
+    ]
+}
+
+fn blend(a: [u8; 4], b: [u8; 4], weight_b: u16, divisor: u16) -> [u8; 4] {
+    std::array::from_fn(|i| interpolate(a[i], b[i], weight_b, divisor))
+}
+
+fn interpolate(a: u8, b: u8, weight_b: u16, divisor: u16) -> u8 {
+    ((u16::from(a) * (divisor - weight_b) + u16::from(b) * weight_b) / divisor) as u8
+}
+
+fn alpha_palette(a: u8, b: u8) -> [u8; 8] {
+    let divisor = if a > b { 7 } else { 5 };
+    let mut colors = [a, b, 0, 0, 0, 0, 0, 255];
+    for weight_b in 1..divisor {
+        colors[usize::from(weight_b + 1)] = interpolate(a, b, weight_b, divisor);
+    }
+    colors
 }
 
 fn validate_txi(bytes: &[u8]) -> Result<(), TpcError> {
@@ -223,4 +350,53 @@ fn validate_txi(bytes: &[u8]) -> Result<(), TpcError> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bc1_clips_partial_blocks_and_keeps_one_bit_alpha() {
+        let mut blocks = [0; 16];
+        blocks[4..8].fill(0xff);
+        blocks[8..10].copy_from_slice(&0xf800u16.to_le_bytes());
+        let texture = Texture::new(5, 3, PixelFormat::Bc1, blocks.to_vec());
+        let mip = texture.decode_mip(0).unwrap();
+        assert_eq!(
+            (mip.width, mip.height, mip.format),
+            (5, 3, PixelFormat::Rgba)
+        );
+        for row in mip.pixels.chunks_exact(20) {
+            assert_eq!(&row[..16], &[0; 16]);
+            assert_eq!(&row[16..], &[255, 0, 0, 255]);
+        }
+        assert_eq!(texture.levels[0], blocks);
+    }
+
+    #[test]
+    fn bc3_uses_six_interpolated_alpha_values_and_four_colors() {
+        let mut block = [0; 16];
+        block[..2].copy_from_slice(&[250, 3]);
+        let alpha_indices: u64 = (0..8).map(|i| i << (3 * i)).sum();
+        block[2..8].copy_from_slice(&alpha_indices.to_le_bytes()[..6]);
+        block[10..12].copy_from_slice(&0xf800u16.to_le_bytes());
+        block[12..].fill(0xaa);
+
+        let texture = Texture::new(4, 4, PixelFormat::Bc3, block.to_vec());
+        let mip = texture.decode_mip(0).unwrap();
+        assert_eq!(
+            mip.pixels[..32]
+                .iter()
+                .skip(3)
+                .step_by(4)
+                .copied()
+                .collect::<Vec<_>>(),
+            [250, 3, 214, 179, 144, 108, 73, 38]
+        );
+        assert!(mip
+            .pixels
+            .chunks_exact(4)
+            .all(|pixel| pixel[..3] == [85, 0, 0]));
+    }
 }
