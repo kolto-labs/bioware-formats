@@ -1,0 +1,24 @@
+name: Verify exact source on macOS 15 ARM64
+on:
+  push:
+    branches: [cairo/verify-macos-15-b57b49b3]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: macos-15
+    env:
+      RUSTFLAGS: -D warnings
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: b57b49b3fb730a62d9d453e6a48671cd89b3ecdd
+          persist-credentials: false
+      - name: Verify the exact source commit and native architecture
+        run: |
+          test "$(git rev-parse HEAD)" = b57b49b3fb730a62d9d453e6a48671cd89b3ecdd
+          test "$(uname -m)" = arm64
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --locked --workspace --all-targets
+      - run: cargo test --locked --workspace
