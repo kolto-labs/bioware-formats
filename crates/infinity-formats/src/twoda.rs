@@ -2,7 +2,8 @@
 //!
 //! See the [IESDP wire description](https://gibberlings3.github.io/iesdp/file_formats/ie_formats/2da.htm).
 //! Tokens retain their original byte encoding. Absent cells use the document's
-//! default token. The writer emits canonical spacing and omits source comments.
+//! default token. [`TwoDa`] writes canonical spacing. [`TwoDaDocument`] can
+//! retain the original comments, spacing and line endings across cell edits.
 
 use std::{borrow::Cow, fmt};
 
@@ -172,6 +173,85 @@ impl<'a> TwoDa<'a> {
     }
 }
 
+/// A source-backed Infinity 2DA editor.
+///
+/// Canonical output is the default. Use [`Self::to_bytes_preserving_layout`]
+/// to retain source comments and formatting.
+#[derive(Debug, Clone)]
+pub struct TwoDaDocument<'a> {
+    source: &'a [u8],
+    table: TwoDa<'a>,
+}
+
+impl<'a> TwoDaDocument<'a> {
+    /// Read a source document, retaining stock rows with surplus cells.
+    pub fn parse(source: &'a [u8]) -> Result<Self, TwoDaError> {
+        Ok(Self {
+            source,
+            table: TwoDa::parse(source)?,
+        })
+    }
+
+    /// Read a source document with strict row-width validation.
+    pub fn parse_strict(source: &'a [u8]) -> Result<Self, TwoDaError> {
+        Ok(Self {
+            source,
+            table: TwoDa::parse_strict(source)?,
+        })
+    }
+
+    /// Inspect the table and its stored cells.
+    pub fn table(&self) -> &TwoDa<'a> {
+        &self.table
+    }
+
+    /// Edit a declared cell, filling any preceding missing cells with the default.
+    pub fn set_cell(&mut self, row: usize, column: usize, value: &[u8]) -> Result<(), TwoDaError> {
+        self.table.set_cell(row, column, value)
+    }
+
+    /// Rebuild the table with normalized whitespace and line endings.
+    pub fn to_bytes(&self) -> Vec<u8> {
+        self.table.to_bytes()
+    }
+
+    /// Keep source whitespace, comments, line endings and surplus cells.
+    ///
+    /// Replacements may have a different length. Newly stored cells are
+    /// appended to their existing row with a single separating space.
+    pub fn to_bytes_preserving_layout(&self) -> Vec<u8> {
+        // The source was validated at construction, and cell edits only modify the
+        // current table. Each original token borrows directly from `source`.
+        let original = TwoDa::parse(self.source).expect("original source was validated");
+        let position = |token: &[u8]| token.as_ptr() as usize - self.source.as_ptr() as usize;
+        let mut output = Vec::with_capacity(self.source.len());
+        let mut cursor = 0;
+        for (before, after) in original.rows().iter().zip(self.table.rows()) {
+            for (old, new) in before.cells().iter().zip(after.cells()) {
+                if old != new {
+                    let start = position(old);
+                    output.extend_from_slice(&self.source[cursor..start]);
+                    output.extend_from_slice(new);
+                    cursor = start + old.len();
+                }
+            }
+            let extra = &after.cells()[before.cells().len()..];
+            if !extra.is_empty() {
+                let last = before.cells().last().map_or(before.label(), Cow::as_ref);
+                let end = position(last) + last.len();
+                output.extend_from_slice(&self.source[cursor..end]);
+                for token in extra {
+                    output.push(b' ');
+                    output.extend_from_slice(token);
+                }
+                cursor = end;
+            }
+        }
+        output.extend_from_slice(&self.source[cursor..]);
+        output
+    }
+}
+
 fn words(line: &[u8]) -> impl Iterator<Item = &[u8]> {
     line.split(u8::is_ascii_whitespace)
         .filter(|word| !word.is_empty())
@@ -187,6 +267,27 @@ fn is_token(token: &[u8]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn source_document_replaces_tokens_and_extends_short_rows() {
+        let source =
+            b"2DA V1.0\r\n0\r\n# comment\n   A\tB\r\nFIRST  x\t9   extra\r\n// comment\nLAST\t ";
+        let mut document = TwoDaDocument::parse(source).unwrap();
+        assert_eq!(document.to_bytes_preserving_layout(), source);
+        assert!(TwoDaDocument::parse_strict(source).is_err());
+
+        document.set_cell(0, 0, b"longer").unwrap();
+        document.set_cell(1, 1, b"7").unwrap();
+        assert_eq!(
+            document.to_bytes_preserving_layout(),
+            b"2DA V1.0\r\n0\r\n# comment\n   A\tB\r\nFIRST  longer\t9   extra\r\n// comment\nLAST 0 7\t "
+        );
+        let canonical = document.to_bytes();
+        let table = TwoDa::parse(&canonical).unwrap();
+        assert_eq!(table.cell(1, 0), Some(b"0".as_slice()));
+        assert_eq!(table.cell(1, 1), Some(b"7".as_slice()));
+        assert_eq!(table.rows()[0].cells()[2].as_ref(), b"extra");
+    }
 
     #[test]
     fn preserves_stored_bytes_and_missing_cell_defaults() {
