@@ -1,5 +1,6 @@
 //! Shared Aurora-family GFF V3.2 and TLK V3.0 input and output.
 
+pub mod audio;
 pub mod error;
 pub mod fsutil;
 pub mod gff;
