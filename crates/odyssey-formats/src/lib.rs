@@ -16,6 +16,7 @@ pub mod ssf;
 pub mod tpc;
 pub mod twoda;
 pub mod vis;
+pub mod walkmesh;
 
 // Shared lexical rules for the two Odyssey ASCII scene formats.
 mod scene_text {
