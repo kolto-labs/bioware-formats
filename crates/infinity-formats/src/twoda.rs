@@ -44,7 +44,7 @@ impl<'a> Row<'a> {
         self.label
     }
 
-    /// Explicitly stored cells, excluding the defaults beyond the end of the row.
+    /// Stored cells, including any trailing cells without a declared column.
     pub fn cells(&self) -> &[Cow<'a, [u8]>] {
         &self.cells
     }
@@ -58,8 +58,17 @@ pub struct TwoDa<'a> {
 }
 
 impl<'a> TwoDa<'a> {
-    /// Decode an unencrypted Infinity Engine text table.
+    /// Read a table and retain surplus cells found in some original game data.
     pub fn parse(bytes: &'a [u8]) -> Result<Self, TwoDaError> {
+        Self::parse_with_width_check(bytes, false)
+    }
+
+    /// Read a table and reject rows wider than the declared columns.
+    pub fn parse_strict(bytes: &'a [u8]) -> Result<Self, TwoDaError> {
+        Self::parse_with_width_check(bytes, true)
+    }
+
+    fn parse_with_width_check(bytes: &'a [u8], strict: bool) -> Result<Self, TwoDaError> {
         let mut lines = bytes.split(|&byte| byte == b'\n').enumerate();
         let (_, signature) = lines.next().ok_or(TwoDaError::InvalidSignature)?;
         if !words(signature).eq([&b"2DA"[..], &b"V1.0"[..]]) {
@@ -89,7 +98,7 @@ impl<'a> TwoDa<'a> {
             let mut tokens = words(record);
             let label = tokens.next().expect("nonempty record");
             let cells: Vec<_> = tokens.map(Cow::Borrowed).collect();
-            if cells.len() > columns.len() {
+            if strict && cells.len() > columns.len() {
                 return Err(TwoDaError::ExcessCells { line: number + 1 });
             }
             if !is_token(label) || cells.iter().any(|cell| !is_token(cell)) {
@@ -193,6 +202,26 @@ mod tests {
     }
 
     #[test]
+    fn preserves_surplus_cells_when_editing_a_declared_column() {
+        let input = b"2DA V1.0\n****\n A B\nROW first second extra1 extra2\n";
+        let mut table = TwoDa::parse(input).unwrap();
+        assert_eq!(table.columns().len(), 2);
+        assert_eq!(table.rows()[0].cells().len(), 4);
+        assert_eq!(table.cell(0, 2), None);
+        assert_eq!(
+            table.set_cell(0, 2, b"replacement"),
+            Err(TwoDaError::CellOutOfRange)
+        );
+        table.set_cell(0, 1, b"changed").unwrap();
+        let encoded = table.to_bytes();
+        assert_eq!(
+            encoded,
+            b"2DA V1.0\n****\n A B\nROW first changed extra1 extra2\n"
+        );
+        assert_eq!(TwoDa::parse(&encoded).unwrap(), table);
+    }
+
+    #[test]
     fn rejects_other_signatures_and_malformed_cells() {
         assert_eq!(
             TwoDa::parse(b"2DA V2.0\n-1\n A\nROW 2\n"),
@@ -203,7 +232,7 @@ mod tests {
             Err(TwoDaError::InvalidDefault)
         );
         assert_eq!(
-            TwoDa::parse(b"2DA V1.0\n-1\n A\nROW 2 3\n"),
+            TwoDa::parse_strict(b"2DA V1.0\n-1\n A\nROW 2 3\n"),
             Err(TwoDaError::ExcessCells { line: 4 })
         );
         let mut table = TwoDa::parse(b"2DA V1.0\n-1\n A\nROW 2\n").unwrap();
