@@ -1,6 +1,8 @@
 [workspace]
 resolver = "2"
 members = [
+    "crates/aurora-formats",
+    "crates/odyssey-formats",
     "crates/kotor-ncs-isa",
     "crates/kotor-ncs",
     "crates/kotor-formats",
@@ -17,6 +19,8 @@ license = "MIT"
 repository = "https://github.com/kolto-labs/kotor-formats"
 
 [workspace.dependencies]
+aurora-formats = { path = "crates/aurora-formats" }
+odyssey-formats = { path = "crates/odyssey-formats" }
 kotor-ncs-isa = { path = "crates/kotor-ncs-isa" }
 kotor-ncs = { path = "crates/kotor-ncs" }
 kotor-formats = { path = "crates/kotor-formats" }
