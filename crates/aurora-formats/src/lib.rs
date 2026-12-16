@@ -4,6 +4,7 @@ pub mod error;
 pub mod fsutil;
 pub mod gff;
 pub mod latin1;
+pub mod ltr;
 pub mod strtok;
 pub mod text;
 pub mod tlk;
