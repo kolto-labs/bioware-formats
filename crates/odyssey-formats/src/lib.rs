@@ -5,15 +5,19 @@ pub use aurora_formats::{erf_v1, error, fsutil, gff, latin1, ltr, strtok, text, 
 pub mod audio;
 pub mod dlg;
 pub mod erf;
+pub mod gvt;
+pub mod inventory;
 pub mod keybif;
 pub mod lip;
 pub mod lyt;
+pub mod party_table;
 pub mod pth;
 pub mod resource_type;
 pub mod ssf;
 pub mod tpc;
 pub mod twoda;
 pub mod vis;
+pub mod walkmesh;
 
 // Shared lexical rules for the two Odyssey ASCII scene formats.
 mod scene_text {

@@ -12,7 +12,7 @@ pub use odyssey_formats::{
     erf, erf_v1, error, fsutil, gff, keybif, latin1, ltr, ssf, strtok, text, tlk, twoda, txi,
 };
 
-pub use odyssey_formats::{lip, lyt, tpc, vis};
+pub use odyssey_formats::{lip, lyt, tpc, vis, walkmesh};
 
 pub mod ini;
 
