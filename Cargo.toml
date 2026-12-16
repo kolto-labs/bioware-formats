@@ -8,6 +8,7 @@ members = [
     "crates/kotor-formats",
     "crates/kotor-diff",
     "crates/infinity-formats",
+    "crates/eclipse-formats",
 ]
 
 [workspace.package]
