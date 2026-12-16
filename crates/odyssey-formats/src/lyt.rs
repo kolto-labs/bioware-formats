@@ -1,0 +1,195 @@
+//! Odyssey ASCII room layouts. Writing canonicalizes formatting and keeps row order.
+use crate::error::{PatchError, Result};
+use crate::scene_text::{count, error, lines, name};
+use std::fmt::Write;
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Placement {
+    pub model: String,
+    pub position: [f32; 3],
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct DoorHook {
+    pub room: String,
+    pub door: String,
+    /// Third column on disk, normally zero.
+    pub reserved: f32,
+    pub position: [f32; 3],
+    /// Four quaternion components in file order.
+    pub orientation: [f32; 4],
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct LytFile {
+    pub file_dependency: Option<String>,
+    pub rooms: Vec<Placement>,
+    pub tracks: Vec<Placement>,
+    pub obstacles: Vec<Placement>,
+    pub door_hooks: Vec<DoorHook>,
+}
+
+fn invalid(line: usize, message: &str) -> PatchError {
+    error("LYT", line, message)
+}
+
+fn valid_dependency(dep: &str) -> bool {
+    !dep.is_empty()
+        && dep.trim() == dep
+        && dep
+            .bytes()
+            .all(|b| b.is_ascii_graphic() || matches!(b, b' ' | b'\t'))
+}
+
+fn numbers<const N: usize>(tokens: &[&str], line: usize) -> Result<[f32; N]> {
+    let mut values = [0.0; N];
+    for (value, token) in values.iter_mut().zip(tokens) {
+        *value = token
+            .parse::<f32>()
+            .ok()
+            .filter(|v| v.is_finite())
+            .ok_or_else(|| invalid(line, "expected a finite number"))?;
+    }
+    Ok(values)
+}
+
+const SECTIONS: [&str; 4] = ["roomcount", "trackcount", "obstaclecount", "doorhookcount"];
+
+impl LytFile {
+    /// Reads counted sections with an optional MAXLAYOUT preamble.
+    pub fn parse(data: &[u8]) -> Result<Self> {
+        let mut rows = lines(data, "LYT")?;
+        let mut layout = Self::default();
+        let mut seen = [false; 4];
+        let mut began = false;
+        let mut ended = false;
+        let mut last = 0;
+        while let Some((line, row)) = rows.next() {
+            last = line;
+            if ended {
+                return Err(invalid(line, "unexpected data after donelayout"));
+            }
+            let tokens: Vec<_> = row.split_ascii_whitespace().collect();
+            let key = tokens[0].to_ascii_lowercase();
+            match key.as_str() {
+                "filedependancy" | "filedependency"
+                    if !began
+                        && !seen.contains(&true)
+                        && layout.file_dependency.is_none()
+                        && tokens.len() >= 2 =>
+                {
+                    let dep = row[tokens[0].len()..].trim();
+                    if !valid_dependency(dep) {
+                        return Err(invalid(line, "invalid file dependency"));
+                    }
+                    layout.file_dependency = Some(dep.to_string());
+                    continue;
+                }
+                "beginlayout" if !began && !seen.contains(&true) && tokens.len() == 1 => {
+                    began = true;
+                    continue;
+                }
+                "donelayout" if tokens.len() == 1 && (began || seen.contains(&true)) => {
+                    ended = true;
+                    continue;
+                }
+                _ => {}
+            }
+            let section = SECTIONS
+                .iter()
+                .position(|&s| s == key)
+                .ok_or_else(|| invalid(line, "unexpected layout directive"))?;
+            if seen[section] || tokens.len() != 2 {
+                return Err(invalid(line, "duplicate or malformed section"));
+            }
+            seen[section] = true;
+            let n = count(tokens[1]).ok_or_else(|| invalid(line, "invalid section count"))?;
+            for _ in 0..n {
+                let (at, row) = rows
+                    .next()
+                    .ok_or_else(|| invalid(line, "truncated section"))?;
+                let fields: Vec<_> = row.split_ascii_whitespace().collect();
+                if section == 3 {
+                    if fields.len() != 10 || !name(fields[0]) || !name(fields[1]) {
+                        return Err(invalid(at, "expected a ten-column door hook"));
+                    }
+                    layout.door_hooks.push(DoorHook {
+                        room: fields[0].into(),
+                        door: fields[1].into(),
+                        reserved: numbers::<1>(&fields[2..3], at)?[0],
+                        position: numbers(&fields[3..6], at)?,
+                        orientation: numbers(&fields[6..], at)?,
+                    });
+                } else {
+                    if fields.len() != 4 || !name(fields[0]) {
+                        return Err(invalid(at, "expected model and three coordinates"));
+                    }
+                    let placement = Placement {
+                        model: fields[0].into(),
+                        position: numbers(&fields[1..], at)?,
+                    };
+                    match section {
+                        0 => &mut layout.rooms,
+                        1 => &mut layout.tracks,
+                        _ => &mut layout.obstacles,
+                    }
+                    .push(placement);
+                }
+            }
+        }
+        if (began && !ended) || (!began && !seen.contains(&true)) {
+            return Err(invalid(last + 1, "incomplete layout"));
+        }
+        Ok(layout)
+    }
+
+    /// Emits canonical ASCII with CRLF endings after validating all public fields.
+    pub fn to_bytes(&self) -> Result<Vec<u8>> {
+        let fail = |message| PatchError::general(1, format!("LYT: {message}"));
+        let mut out = String::new();
+        if let Some(dep) = &self.file_dependency {
+            if !valid_dependency(dep) {
+                return Err(fail("invalid file dependency"));
+            }
+            write!(out, "#MAXLAYOUT ASCII\r\nfiledependancy {dep}\r\n").unwrap();
+        }
+        out.push_str("beginlayout\r\n");
+        for (section, entries) in SECTIONS
+            .iter()
+            .zip([&self.rooms, &self.tracks, &self.obstacles])
+        {
+            write!(out, "   {section} {}\r\n", entries.len()).unwrap();
+            for p in entries {
+                if !name(&p.model) || !p.position.iter().all(|x| x.is_finite()) {
+                    return Err(fail("invalid placement"));
+                }
+                let [x, y, z] = p.position;
+                write!(out, "      {} {x} {y} {z}\r\n", p.model).unwrap();
+            }
+        }
+        write!(out, "   doorhookcount {}\r\n", self.door_hooks.len()).unwrap();
+        for hook in &self.door_hooks {
+            if !name(&hook.room)
+                || !name(&hook.door)
+                || !hook.reserved.is_finite()
+                || !hook
+                    .position
+                    .iter()
+                    .chain(&hook.orientation)
+                    .all(|v| v.is_finite())
+            {
+                return Err(fail("invalid door hook"));
+            }
+            let [x, y, z] = hook.position;
+            let [a, b, c, d] = hook.orientation;
+            write!(
+                out,
+                "      {} {} {} {x} {y} {z} {a} {b} {c} {d}\r\n",
+                hook.room, hook.door, hook.reserved
+            )
+            .unwrap();
+        }
+        out.push_str("donelayout\r\n");
+        Ok(out.into_bytes())
+    }
+}

@@ -16,7 +16,7 @@ all read from.
 | [`kotor-ncs-isa`](crates/kotor-ncs-isa) | The NCS bytecode instruction set, as data | none |
 | [`kotor-ncs`](crates/kotor-ncs) | NCS reader/writer and DeNCS-algorithm decompiler | `kotor-ncs-isa` |
 | [`aurora-formats`](crates/aurora-formats) | Shared GFF V3.2, TLK V3.0, and LTR V1.0 codecs | none |
-| [`odyssey-formats`](crates/odyssey-formats) | GFF, TLK, LTR, 2DA, SSF, ERF/RIM, KEY/BIF, and area WOK APIs for KotOR I and II | `aurora-formats` |
+| [`odyssey-formats`](crates/odyssey-formats) | GFF, TLK, LTR, 2DA, SSF, ERF/RIM, KEY/BIF, LYT, VIS, and area WOK APIs for KotOR I and II | `aurora-formats` |
 | [`kotor-formats`](crates/kotor-formats) | Compatibility re-exports and the patcher INI API | `odyssey-formats` |
 | [`kotor-diff`](crates/kotor-diff) | Compares two files and says what changed | `kotor-formats` |
 | [`infinity-formats`](crates/infinity-formats) | Baldur's Gate-family TLK V1 codec | none |
@@ -92,6 +92,15 @@ The formats workspace and compatibility crate are MIT licensed. A Git tag
 provides the pinned source for Cargo consumers. Registry publication is a
 separate release step.
 
+## Audio containers
+
+`odyssey_formats::audio::Audio` identifies plain WAVE and MP3, KotOR
+streamsounds WAVE, compact voice WAVE, and the legacy RIFF prefix on MP3.
+It lets callers extract the original media and replace it with media of the
+same container kind while keeping the game-specific prefix byte for byte.
+Use `aurora_formats::audio` to read or write the Aurora BMU V1.0 header.
+Sample decoding and encoding belong to the media codec used by the caller.
+
 ## Design
 
 **Round-trip behavior depends on the codec.** The KotOR editors prioritize
@@ -100,7 +109,9 @@ and the padding a file happened to carry are all preserved rather than
 normalized away. A tool that rewrites a file it did not mean to change is a
 tool that corrupts saves.
 
-**Text is stored losslessly.** Bytes decode through a total, reversible
+**LYT and VIS preserve scene data with canonical ASCII output.** LYT stores rooms, tracks, obstacles, and door hooks in file order. Door hooks retain the reserved column, XYZ position, and four orientation components in file order. VIS stores outgoing visibility per observer, including zero-count records, and writes lowercase room names in lexical order. Both readers enforce declared row counts. Both writers use CRLF line endings.
+
+**Binary string fields use a lossless encoding.** Bytes decode through a total, reversible
 Latin-1 mapping, so `encode(decode(x)) == x` holds for all 256 values. Real
 CP1252 cannot promise that — five of its byte values are undefined, and any
 character outside its repertoire has nowhere to go. Presentation is a separate
