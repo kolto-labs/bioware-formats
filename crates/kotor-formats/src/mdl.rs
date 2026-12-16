@@ -1,0 +1,287 @@
+//! Author a static PC Odyssey tile model with one renderable triangle mesh.
+//! Each vertex has one unit normal and one texture coordinate. Split vertices
+//! at UV seams or hard edges. Collision, lightmaps, animation, and arbitrary
+//! node trees are outside this writer's scope.
+
+use std::collections::HashMap;
+use std::io::{Error, ErrorKind, Result};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Edition {
+    K1,
+    K2,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Vertex {
+    pub position: [f32; 3],
+    pub normal: [f32; 3],
+    pub uv: [f32; 2],
+}
+
+/// Paired resources to install under the same resref.
+pub struct ModelBytes {
+    pub mdl: Vec<u8>,
+    pub mdx: Vec<u8>,
+}
+
+fn invalid(message: &'static str) -> Error {
+    Error::new(ErrorKind::InvalidInput, message)
+}
+
+fn resref(value: &str) -> bool {
+    (1..=16).contains(&value.len())
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
+
+fn word(out: &mut [u8], at: usize, value: u32) {
+    out[at..at + 4].copy_from_slice(&value.to_le_bytes());
+}
+
+fn short(out: &mut [u8], at: usize, value: u16) {
+    out[at..at + 2].copy_from_slice(&value.to_le_bytes());
+}
+
+fn array(out: &mut [u8], at: usize, offset: usize, count: usize) {
+    word(out, at, offset as u32);
+    word(out, at + 4, count as u32);
+    word(out, at + 8, count as u32);
+}
+
+fn floats(out: &mut [u8], at: usize, values: &[f32]) {
+    for (i, value) in values.iter().enumerate() {
+        word(out, at + 4 * i, value.to_bits());
+    }
+}
+
+fn distance(a: [f64; 3], b: [f64; 3]) -> f64 {
+    (a[0] - b[0]).hypot(a[1] - b[1]).hypot(a[2] - b[2])
+}
+
+fn finite(value: f64) -> Result<f32> {
+    let value = value as f32;
+    if value.is_finite() {
+        Ok(value)
+    } else {
+        Err(invalid("geometry exceeds float range"))
+    }
+}
+
+/// Encode one textured mesh with counterclockwise triangles and identity node
+/// transforms. Names are 1–16 ASCII letters, digits or underscores. The model
+/// root takes the resref and the child is named `mesh` (or `geometry` when
+/// the root is named `mesh`). Face adjacency uses signed 16-bit indices.
+///
+/// ```
+/// use kotor_formats::mdl::{encode_static_mesh, Edition, Vertex};
+///
+/// let vertices = [[0., 0.], [2., 0.], [0., 2.]].map(|[x, y]| Vertex {
+///     position: [x, y, 0.],
+///     normal: [0., 0., 1.],
+///     uv: [x / 2., y / 2.],
+/// });
+/// let model = encode_static_mesh(Edition::K2, "floor", "stone", &vertices, &[[0, 1, 2]])?;
+/// assert_eq!(model.mdx.len(), 4 * 32); // Three vertices and a guard record.
+/// # Ok::<(), std::io::Error>(())
+/// ```
+pub fn encode_static_mesh(
+    edition: Edition,
+    name: &str,
+    texture: &str,
+    vertices: &[Vertex],
+    triangles: &[[u16; 3]],
+) -> Result<ModelBytes> {
+    if !resref(name) || !resref(texture) || texture.eq_ignore_ascii_case("null") {
+        return Err(invalid("expected valid model and diffuse texture resrefs"));
+    }
+    if !(3..=u16::MAX as usize).contains(&vertices.len()) || !(1..=32768).contains(&triangles.len())
+    {
+        return Err(invalid("vertex or triangle count outside mesh limits"));
+    }
+    let mut mdx = Vec::with_capacity((vertices.len() + 1) * 32);
+    let mut min = [f32::INFINITY; 3];
+    let mut max = [f32::NEG_INFINITY; 3];
+    let mut center = [0.0; 3];
+    for v in vertices {
+        if !v
+            .position
+            .iter()
+            .chain(&v.normal)
+            .chain(&v.uv)
+            .all(|x| x.is_finite())
+            || (distance(v.normal.map(f64::from), [0.; 3]) - 1.).abs() > 0.001
+        {
+            return Err(invalid("expected finite position and UV, and unit normal"));
+        }
+        for i in 0..3 {
+            min[i] = min[i].min(v.position[i]);
+            max[i] = max[i].max(v.position[i]);
+            center[i] += f64::from(v.position[i]);
+        }
+        for x in v.position.iter().chain(&v.normal).chain(&v.uv) {
+            mdx.extend(x.to_le_bytes());
+        }
+    }
+    let guard = mdx.len();
+    mdx.resize(guard + 32, 0);
+    floats(&mut mdx, guard, &[1e7; 3]); // guard vertex
+    let center = center.map(|x| x / vertices.len() as f64);
+    let box_center = std::array::from_fn(|i| (f64::from(min[i]) + f64::from(max[i])) * 0.5);
+    let radius = |origin| {
+        finite(
+            vertices
+                .iter()
+                .map(|v| distance(v.position.map(f64::from), origin))
+                .fold(0., f64::max),
+        )
+    };
+
+    // All offsets below are relative to the geometry header, past the file prefix.
+    let child_name = if name.eq_ignore_ascii_case("mesh") {
+        "geometry"
+    } else {
+        "mesh"
+    };
+    let root = 204 + name.len() + 1 + child_name.len() + 1;
+    let child = root + 80 + 4;
+    let mesh = child + 80;
+    let (model_ptr, mesh_ptr, mesh_size) = match edition {
+        Edition::K1 => ([4273776, 4216096], [4216656, 4216672], 332),
+        Edition::K2 => ([4285200, 4216320], [4216880, 4216896], 340),
+    };
+    let faces = mesh + mesh_size;
+    let index_pointer = faces + triangles.len() * 32;
+    let positions = index_pointer + 4;
+    let index_count = positions + vertices.len() * 12;
+    let indices = index_count + 8;
+    let size = indices + triangles.len() * 6;
+    let mut mdl = vec![0; 12 + size];
+    word(&mut mdl, 4, size as u32);
+    word(&mut mdl, 8, mdx.len() as u32);
+    let out = &mut mdl[12..];
+
+    word(out, 0, model_ptr[0]);
+    word(out, 4, model_ptr[1]);
+    out[8..8 + name.len()].copy_from_slice(name.as_bytes());
+    word(out, 40, root as u32);
+    word(out, 44, 2);
+    out[76] = 2; // geometry model
+    out[80] = 2; // tile classification
+    out[83] = 1; // affected by fog
+    // The empty animation array marks the end of the packed node names.
+    array(out, 88, root, 0);
+    floats(out, 104, &min);
+    floats(out, 116, &max);
+    floats(out, 128, &[radius(box_center)?, 1.0]);
+    out[136..140].copy_from_slice(b"NULL");
+    word(out, 168, root as u32);
+    word(out, 176, mdx.len() as u32);
+    array(out, 184, 196, 2);
+    word(out, 196, 204);
+    word(out, 200, (205 + name.len()) as u32);
+    out[204..204 + name.len()].copy_from_slice(name.as_bytes());
+    out[205 + name.len()..root - 1].copy_from_slice(child_name.as_bytes());
+    short(out, root, 1);
+    floats(out, root + 28, &[1.]);
+    array(out, root + 44, root + 80, 1);
+    word(out, root + 80, child as u32);
+    short(out, child, 0x21);
+    short(out, child + 2, 1);
+    short(out, child + 4, 1);
+    word(out, child + 12, root as u32);
+    floats(out, child + 28, &[1.]);
+
+    let header = &mut out[mesh..faces];
+    word(header, 0, mesh_ptr[0]);
+    word(header, 4, mesh_ptr[1]);
+    array(header, 8, faces, triangles.len());
+    floats(header, 20, &min);
+    floats(header, 32, &max);
+    floats(header, 44, &[radius(center)?]);
+    floats(header, 48, &center.map(|x| x as f32));
+    floats(header, 60, &[1.; 6]); // diffuse and ambient colors
+    header[88..88 + texture.len()].copy_from_slice(texture.as_bytes());
+    array(header, 176, index_count, 1);
+    array(header, 188, index_pointer, 1);
+    array(header, 200, index_count + 4, 1);
+    word(header, 212, u32::MAX);
+    word(header, 216, u32::MAX);
+    header[224] = 3;
+    word(header, 252, 32);
+    word(header, 256, 0x23); // XYZ, normal, UV1
+    word(header, 264, 12);
+    word(header, 268, u32::MAX);
+    word(header, 272, 24);
+    for at in (276..304).step_by(4) {
+        word(header, at, u32::MAX);
+    }
+    short(header, 304, vertices.len() as u16);
+    short(header, 306, 1);
+    header[313] = 1;
+    word(header, mesh_size - 4, positions as u32);
+    word(out, index_pointer, indices as u32);
+    word(out, index_count, (triangles.len() * 3) as u32);
+    word(out, index_count + 4, 98); // inverted counter for the first mesh
+    for (i, v) in vertices.iter().enumerate() {
+        floats(out, positions + 12 * i, &v.position);
+    }
+    let mut area = 0.;
+    let mut edges = HashMap::new();
+    for (i, &face) in triangles.iter().enumerate() {
+        if face.iter().any(|&v| usize::from(v) >= vertices.len()) {
+            return Err(invalid("triangle index outside vertex array"));
+        }
+        let [a, b, c] = face.map(|v| vertices[usize::from(v)].position.map(f64::from));
+        let ab = std::array::from_fn::<_, 3, _>(|j| b[j] - a[j]);
+        let ac = std::array::from_fn::<_, 3, _>(|j| c[j] - a[j]);
+        let cross = [
+            ab[1] * ac[2] - ab[2] * ac[1],
+            ab[2] * ac[0] - ab[0] * ac[2],
+            ab[0] * ac[1] - ab[1] * ac[0],
+        ];
+        let length = distance(cross, [0.; 3]);
+        if length == 0. {
+            return Err(invalid("zero-area triangle"));
+        }
+        let normal = cross.map(|x| x / length);
+        area += length * 0.5;
+        let record = faces + 32 * i;
+        floats(out, record, &normal.map(|x| x as f32));
+        floats(
+            out,
+            record + 12,
+            &[finite(
+                -normal.iter().zip(a).map(|(x, y)| x * y).sum::<f64>(),
+            )?],
+        );
+        word(out, record + 16, 1);
+        for edge in 0..3 {
+            let from = face[edge];
+            let to = face[(edge + 1) % 3];
+            let neighbor = record + 20 + edge * 2;
+            short(out, neighbor, u16::MAX);
+            match edges.entry((from.min(to), from.max(to))) {
+                std::collections::hash_map::Entry::Vacant(entry) => {
+                    entry.insert(Some((i, neighbor, from)));
+                }
+                std::collections::hash_map::Entry::Occupied(mut entry) => {
+                    let (other, other_neighbor, other_from) = entry
+                        .get_mut()
+                        .take()
+                        .ok_or_else(|| invalid("nonmanifold edge"))?;
+                    if from == other_from {
+                        return Err(invalid("inconsistent winding across edge"));
+                    }
+                    short(out, neighbor, other as u16);
+                    short(out, other_neighbor, i as u16);
+                }
+            }
+            short(out, record + 26 + edge * 2, from);
+            short(out, indices + (i * 3 + edge) * 2, from);
+        }
+    }
+    floats(out, faces - 16, &[finite(area)?]);
+    Ok(ModelBytes { mdl, mdx })
+}
