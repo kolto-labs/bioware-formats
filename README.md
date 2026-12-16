@@ -16,7 +16,7 @@ the original Rust import paths and also provides the patcher INI API.
 | [`kotor-ncs-isa`](crates/kotor-ncs-isa) | The NCS bytecode instruction set, as data | none |
 | [`kotor-ncs`](crates/kotor-ncs) | NCS reader/writer and DeNCS-algorithm decompiler | `kotor-ncs-isa` |
 | [`aurora-formats`](crates/aurora-formats) | GFF V3.2, TLK V3.0, LTR V1.0, TXI, BMU, ERF V1.0, and KEY/BIFF V1, including Neverwinter Nights: Enhanced Edition KEY/BIFF authoring | none |
-| [`odyssey-formats`](crates/odyssey-formats) | KotOR I and II resource codecs, including RIM, 2DA, SSF, LIP, LYT, VIS, TPC, and Odyssey audio containers. Reuses the shared Aurora codecs. | `aurora-formats` |
+| [`odyssey-formats`](crates/odyssey-formats) | KotOR I and II resource codecs, including RIM, 2DA, SSF, LIP, LYT, VIS, TPC, area WOK, and Odyssey audio containers. Reuses the shared Aurora codecs. | `aurora-formats` |
 | [`kotor-formats`](crates/kotor-formats) | Compatibility re-exports and the patcher INI API | `odyssey-formats` |
 | [`kotor-diff`](crates/kotor-diff) | Compares two files and says what changed | `kotor-formats` |
 | [`infinity-formats`](crates/infinity-formats) | Infinity Engine TLK V1 and plaintext 2DA V1.0 | none |

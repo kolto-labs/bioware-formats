@@ -1,0 +1,315 @@
+//! Author Odyssey area walkmeshes (BWM V1.0, type 1).
+use std::collections::{BTreeMap, BTreeSet};
+use std::io::{Error, ErrorKind, Result};
+
+/// Material row and its walkability in the target surfacemat.2da.
+#[derive(Clone, Copy, Debug)]
+pub struct Surface {
+    pub row: u32,
+    pub walkable: bool,
+}
+
+impl Surface {
+    /// Standard KotOR I/II surface material classification.
+    pub fn standard(row: u32) -> Self {
+        Self {
+            row,
+            walkable: matches!(row, 1 | 3..=6 | 9..=14 | 18 | 30),
+        }
+    }
+}
+
+/// Edge i runs from vertices[i] to vertices[(i+1)%3]. A transition
+/// identifies the adjacent room in the target layout.
+#[derive(Clone, Copy, Debug)]
+pub struct Triangle {
+    pub vertices: [u32; 3],
+    pub surface: Surface,
+    pub transitions: [Option<u32>; 3],
+}
+
+const NONE: u32 = u32::MAX;
+
+fn invalid(reason: &str) -> Error {
+    Error::new(ErrorKind::InvalidInput, reason)
+}
+
+fn words(out: &mut Vec<u8>, values: impl IntoIterator<Item = u32>) {
+    for value in values {
+        out.extend(value.to_le_bytes());
+    }
+}
+
+fn section(cursor: &mut u32, count: usize, stride: u32) -> Result<u32> {
+    let start = *cursor;
+    *cursor = u32::try_from(count)
+        .ok()
+        .and_then(|n| n.checked_mul(stride))
+        .and_then(|size| start.checked_add(size))
+        .ok_or_else(|| invalid("WOK exceeds 32-bit offsets"))?;
+    Ok(start)
+}
+
+fn plane(points: [[f32; 3]; 3]) -> Result<[f32; 4]> {
+    let [a, b, c] = points.map(|v| v.map(f64::from));
+    let u: [f64; 3] = std::array::from_fn(|i| b[i] - a[i]);
+    let v: [f64; 3] = std::array::from_fn(|i| c[i] - a[i]);
+    let cross = [
+        u[1] * v[2] - u[2] * v[1],
+        u[2] * v[0] - u[0] * v[2],
+        u[0] * v[1] - u[1] * v[0],
+    ];
+    let length = cross.iter().map(|n| n * n).sum::<f64>().sqrt();
+    if length == 0.0 {
+        return Err(invalid("degenerate walkmesh triangle"));
+    }
+    let n = cross.map(|x| x / length);
+    let d = -(a[0] * n[0] + a[1] * n[1] + a[2] * n[2]) as f32;
+    if !d.is_finite() {
+        return Err(invalid("unrepresentable plane coefficient"));
+    }
+    Ok([n[0] as f32, n[1] as f32, n[2] as f32, d])
+}
+
+type Node = [u32; 11];
+
+fn tree(
+    nodes: &mut Vec<Node>,
+    ids: &mut [usize],
+    faces: &[&Triangle],
+    vertices: &[[f32; 3]],
+) -> u32 {
+    let mut min = [f32::INFINITY; 3];
+    let mut max = [f32::NEG_INFINITY; 3];
+    for &id in ids.iter() {
+        for idx in faces[id].vertices {
+            for axis in 0..3 {
+                let coord = vertices[idx as usize][axis];
+                min[axis] = min[axis].min(coord);
+                max[axis] = max[axis].max(coord);
+            }
+        }
+    }
+    let index = nodes.len();
+    let mut node = [NONE; 11];
+    node[..3].copy_from_slice(&min.map(f32::to_bits));
+    node[3..6].copy_from_slice(&max.map(f32::to_bits));
+    node[7] = 4;
+    node[8] = 0;
+    nodes.push(node);
+    if ids.len() == 1 {
+        nodes[index][6] = ids[0] as u32;
+    } else {
+        let axis = (0..3)
+            .max_by(|&a, &b| {
+                let extent = |i: usize| f64::from(max[i]) - f64::from(min[i]);
+                extent(a).total_cmp(&extent(b))
+            })
+            .unwrap();
+        let middle = ids.len() / 2;
+        ids.select_nth_unstable_by(middle, |&a, &b| {
+            let centroid_sum = |id: usize| {
+                faces[id]
+                    .vertices
+                    .iter()
+                    .map(|&i| f64::from(vertices[i as usize][axis]))
+                    .sum::<f64>()
+            };
+            centroid_sum(a).total_cmp(&centroid_sum(b)).then(a.cmp(&b))
+        });
+        let (left, right) = ids.split_at_mut(middle);
+        nodes[index][8] = axis as u32 + 1;
+        nodes[index][9] = tree(nodes, left, faces, vertices);
+        nodes[index][10] = tree(nodes, right, faces, vertices);
+    }
+    index as u32
+}
+
+/// Encode consistently wound, indexed triangles. Shared edges must use the
+/// same vertex indices. Coordinates are room-local. The position is stored
+/// in the BWM header. Walkable triangles are serialized first in input order.
+pub fn encode_area(
+    vertices: &[[f32; 3]],
+    triangles: &[Triangle],
+    position: [f32; 3],
+) -> Result<Vec<u8>> {
+    if triangles.is_empty() {
+        return Err(invalid("area needs at least one triangle"));
+    }
+    let mut size = 136u32;
+    let verts = section(&mut size, vertices.len(), 12)?;
+    let indices = section(&mut size, triangles.len(), 12)?;
+    let materials = section(&mut size, triangles.len(), 4)?;
+    let normals = section(&mut size, triangles.len(), 12)?;
+    let distances = section(&mut size, triangles.len(), 4)?;
+    let node_count = triangles.len() * 2 - 1; // bounded by the section checks above
+    let bounds = section(&mut size, node_count, 44)?;
+    if vertices
+        .iter()
+        .flatten()
+        .chain(position.iter())
+        .any(|v| !v.is_finite())
+    {
+        return Err(invalid("nonfinite coordinate"));
+    }
+    let walkable = triangles.iter().filter(|f| f.surface.walkable);
+    let count = walkable.clone().count();
+    let adj_offset = section(&mut size, count, 12)?;
+    let faces: Vec<_> = walkable
+        .chain(triangles.iter().filter(|f| !f.surface.walkable))
+        .collect();
+    let mut planes = Vec::with_capacity(faces.len());
+    let mut shared = BTreeMap::new();
+    let mut mates = vec![[NONE; 3]; faces.len()];
+    let mut distinct = BTreeSet::new();
+    let mut material_flags = BTreeMap::new();
+    let mut incident = vec![Vec::new(); vertices.len()];
+    for (id, face) in faces.iter().enumerate() {
+        if material_flags
+            .insert(face.surface.row, face.surface.walkable)
+            .is_some_and(|old| old != face.surface.walkable)
+        {
+            return Err(invalid("conflicting walkability for material row"));
+        }
+        if face.vertices.iter().any(|&v| v as usize >= vertices.len()) {
+            return Err(invalid("vertex index out of range"));
+        }
+        let mut key = face.vertices;
+        key.sort_unstable();
+        if !distinct.insert(key) {
+            return Err(invalid("duplicate triangle"));
+        }
+        planes.push(plane(face.vertices.map(|v| vertices[v as usize]))?);
+        for e in 0..3 {
+            let a = face.vertices[e];
+            let b = face.vertices[(e + 1) % 3];
+            incident[a as usize].push(id);
+            let edge = (id * 3 + e) as u32;
+            if let Some(&(previous, forward)) = shared.get(&(a.min(b), a.max(b))) {
+                let other = previous as usize;
+                if forward == (a < b) || mates[other / 3][other % 3] != NONE {
+                    return Err(invalid("nonmanifold or inconsistently wound edge"));
+                }
+                mates[id][e] = previous;
+                mates[other / 3][other % 3] = edge;
+            } else {
+                shared.insert((a.min(b), a.max(b)), (edge, a < b));
+            }
+        }
+    }
+    // All incident faces must form one fan around each indexed vertex.
+    for (v, fan) in incident.iter().enumerate().filter(|(_, f)| f.len() > 1) {
+        let mut seen = BTreeSet::new();
+        let mut stack = vec![fan[0]];
+        while let Some(id) = stack.pop() {
+            if !seen.insert(id) {
+                continue;
+            }
+            let tri = faces[id].vertices;
+            let corner = tri.iter().position(|&i| i as usize == v).unwrap();
+            for edge in [corner, (corner + 2) % 3] {
+                let mate = mates[id][edge];
+                if mate != NONE {
+                    stack.push(mate as usize / 3);
+                }
+            }
+        }
+        if seen.len() != fan.len() {
+            return Err(invalid("nonmanifold vertex"));
+        }
+    }
+    let mut adjacency = Vec::with_capacity(count);
+    let mut by_start = BTreeMap::new();
+    for (id, face) in faces.iter().enumerate() {
+        let mut row = [NONE; 3];
+        for (e, slot) in row.iter_mut().enumerate() {
+            let mate = mates[id][e];
+            let walk_boundary = id < count && (mate == NONE || mate as usize / 3 >= count);
+            if let Some(room) = face.transitions[e] {
+                if !walk_boundary || room == NONE {
+                    return Err(invalid("invalid boundary transition"));
+                }
+            }
+            if walk_boundary {
+                if by_start.insert(face.vertices[e], (id, e)).is_some() {
+                    return Err(invalid("branching walkable perimeter"));
+                }
+            } else {
+                *slot = mate;
+            }
+        }
+        if id < count {
+            adjacency.push(row);
+        }
+    }
+    let mut edges = Vec::new();
+    let mut ends = Vec::new();
+    while let Some((&start, _)) = by_start.first_key_value() {
+        let mut vertex = start;
+        loop {
+            let (id, e) = by_start
+                .remove(&vertex)
+                .ok_or_else(|| invalid("open walkable perimeter"))?;
+            edges.push([
+                (id * 3 + e) as u32,
+                faces[id].transitions[e].unwrap_or(NONE),
+            ]);
+            vertex = faces[id].vertices[(e + 1) % 3];
+            if vertex == start {
+                break;
+            }
+        }
+        ends.push(edges.len() as u32);
+    }
+    let edge_offset = section(&mut size, edges.len(), 8)?;
+    let perimeter_offset = section(&mut size, ends.len(), 4)?;
+    let mut nodes = Vec::with_capacity(node_count);
+    tree(
+        &mut nodes,
+        &mut (0..faces.len()).collect::<Vec<_>>(),
+        &faces,
+        vertices,
+    );
+    let mut out = Vec::with_capacity(size as usize);
+    out.extend(b"BWM V1.0");
+    words(&mut out, [1]);
+    words(&mut out, [0; 12]);
+    words(&mut out, position.map(f32::to_bits));
+    words(
+        &mut out,
+        [
+            vertices.len() as u32,
+            verts,
+            faces.len() as u32,
+            indices,
+            materials,
+            normals,
+            distances,
+            node_count as u32,
+            bounds,
+            0,
+            count as u32,
+            adj_offset,
+            edges.len() as u32,
+            edge_offset,
+            ends.len() as u32,
+            perimeter_offset,
+        ],
+    );
+    for v in vertices {
+        words(&mut out, v.map(f32::to_bits));
+    }
+    for f in &faces {
+        words(&mut out, f.vertices);
+    }
+    words(&mut out, faces.iter().map(|f| f.surface.row));
+    for p in &planes {
+        words(&mut out, p[..3].iter().map(|x| x.to_bits()));
+    }
+    words(&mut out, planes.iter().map(|p| p[3].to_bits()));
+    words(&mut out, nodes.into_iter().flatten());
+    words(&mut out, adjacency.into_iter().flatten());
+    words(&mut out, edges.into_iter().flatten());
+    words(&mut out, ends);
+    Ok(out)
+}
