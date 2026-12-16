@@ -31,7 +31,11 @@
         "kotor-diff",
         "kotor-ncs-isa",
         "kotor-ncs"
-      ]
+      ],
+      "merge": false
+    },
+    {
+      "type": "cargo-workspace"
     }
   ]
 }
