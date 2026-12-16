@@ -10,7 +10,9 @@
 //! without rewriting the file around it.
 
 pub use odyssey_formats::{
-    erf, error, fsutil, gff, keybif, latin1, ltr, pth, ssf, strtok, text, tlk, twoda,
+    erf, error, fsutil, gff, keybif, latin1, ltr, ssf, strtok, text, tlk, twoda, txi,
 };
 
 pub mod ini;
+
+pub use odyssey_formats::pth;

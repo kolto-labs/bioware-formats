@@ -10,7 +10,7 @@ const COUNT: &str = "Conections";
 const FIRST: &str = "First_Conection";
 const DESTINATION: &str = "Destination";
 
-/// A room-space point and its ordered, zero-based outgoing destinations.
+/// A two-dimensional area point and its ordered, zero-based outgoing destinations.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Point {
     pub position: [f32; 2],
