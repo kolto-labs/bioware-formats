@@ -55,6 +55,7 @@ dependencies = [
 name = "kotor-formats"
 version = "0.2.0"
 dependencies = [
+ "aurora-formats",
  "odyssey-formats",
 ]
 
