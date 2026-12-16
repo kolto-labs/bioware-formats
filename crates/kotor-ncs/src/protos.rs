@@ -144,6 +144,8 @@ fn tarjan_sccs(nodes: &[SubId], edges: &HashMap<SubId, Vec<SubId>>) -> Vec<Vec<S
     let mut next_index = 0i32;
     let mut sccs = Vec::new();
 
+    // Keep Tarjan's shared traversal state explicit at each recursive call.
+    #[allow(clippy::too_many_arguments)]
     fn strongconnect(
         v: SubId,
         edges: &HashMap<SubId, Vec<SubId>>,
@@ -244,12 +246,9 @@ fn merge_info(
             cur.params_typed = next.params_typed;
         }
     }
-    if cur.ret == Ty::Unknown && next.ret != Ty::Unknown {
-        cur.ret = next.ret;
-        cur.ret_slots = next.ret_slots;
-        cur.ret_depth = next.ret_depth;
-        changed = true;
-    } else if cur.ret == Ty::Void && next.ret != Ty::Void && next.ret != Ty::Unknown {
+    if next.ret != Ty::Unknown
+        && (cur.ret == Ty::Unknown || (cur.ret == Ty::Void && next.ret != Ty::Void))
+    {
         cur.ret = next.ret;
         cur.ret_slots = next.ret_slots;
         cur.ret_depth = next.ret_depth;
@@ -301,6 +300,8 @@ struct BelowCp {
     slots: usize,
 }
 
+// The per-subroutine walk borrows immutable analysis inputs and a warning sink.
+#[allow(clippy::too_many_arguments)]
 fn infer_one(
     ins: &[Instruction],
     id: SubId,
@@ -751,11 +752,7 @@ fn call_site_estimates(
                         growth += stack_size_to_pos(arg_int(inst, 1));
                     }
                     "MOVSP" | "DESTRUCT" => growth = 0,
-                    "JMP" => {
-                        if arg_jump(inst).is_some_and(|t| t < inst.offset) {
-                            growth = 0;
-                        }
-                    }
+                    "JMP" if arg_jump(inst).is_some_and(|t| t < inst.offset) => growth = 0,
                     "JZ" | "JNZ" => growth = growth.saturating_sub(1),
                     "JSR" => {
                         if let Some(t) = arg_jump(inst) {

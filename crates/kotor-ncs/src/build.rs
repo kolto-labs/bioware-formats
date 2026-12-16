@@ -636,7 +636,7 @@ impl Builder<'_> {
 
     /// First `JZ` of `CPTOPSP -4 4; JZ; CPTOPSP -4 4; JZ` (§5.7). Extra JZ is `log_or_extra_jz`.
     fn is_or_guard_head(&self, i: usize) -> bool {
-        if self.ins.get(i).is_none_or(|inst| inst.op != "JZ") {
+        if self.ins.get(i).map_or(true, |inst| inst.op != "JZ") {
             return false;
         }
         matches!(
@@ -657,7 +657,7 @@ impl Builder<'_> {
             .find(|d| d.store_idx == i)
             .cloned()
             .ok_or_else(|| self.unsupported(inst))?;
-        if self.ins.get(i + 1).is_none_or(|j| j.op != "JMP") {
+        if self.ins.get(i + 1).map_or(true, |j| j.op != "JMP") {
             return Err(self.unsupported(inst));
         }
         // The saved size also counts what sits under this sub's locals (its

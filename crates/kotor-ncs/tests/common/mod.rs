@@ -2,12 +2,51 @@
 //!
 //! Offsets start at 13 (after the NCS header). Sizes come from `kotor-ncs-isa`.
 
-use kotor_ncs::{ActionTable, Arg, Instruction};
+use kotor_ncs::{ActionSig, ActionTable, Arg, Instruction, ParamSig, Ty};
 
-/// Engine-function table for decompiler tests. kotor-ncs ships none.
+/// Minimal signatures authored for the existing assembler fixtures.
+///
+/// The library deliberately ships no engine table; these tests must supply
+/// the names and types their golden output and inference assertions require.
+/// This sparse table contains no engine source or unused function metadata.
 #[allow(dead_code)]
 pub fn actions() -> ActionTable {
-    ActionTable::empty()
+    let signatures: &[(usize, &str, Ty, &[Ty])] = &[
+        (4, "PrintInteger", Ty::Void, &[Ty::Int]),
+        (6, "AssignCommand", Ty::Void, &[Ty::Object, Ty::Action]),
+        // Only its heterogeneous parameter types matter to protos.rs.
+        (22, "FixtureObjectInt", Ty::Void, &[Ty::Object, Ty::Int]),
+        (37, "ActionAttack", Ty::Void, &[Ty::Object, Ty::Int]),
+        (42, "GetIsObjectValid", Ty::Int, &[Ty::Object]),
+        (166, "GetHitDice", Ty::Int, &[Ty::Object]),
+        (
+            229,
+            "GetNearestObjectByTag",
+            Ty::Object,
+            &[Ty::Str, Ty::Object, Ty::Int],
+        ),
+        (
+            412,
+            "ChangeToStandardFaction",
+            Ty::Void,
+            &[Ty::Object, Ty::Int],
+        ),
+        (548, "GetFirstPC", Ty::Object, &[]),
+        (580, "GetGlobalNumber", Ty::Int, &[Ty::Str]),
+        (581, "SetGlobalNumber", Ty::Void, &[Ty::Str, Ty::Int]),
+    ];
+    let mut actions = vec![None; 582];
+    for &(id, name, ret, params) in signatures {
+        actions[id] = Some(ActionSig {
+            name: name.into(),
+            ret,
+            params: params
+                .iter()
+                .map(|&ty| ParamSig { ty, default: None })
+                .collect(),
+        });
+    }
+    ActionTable::new(actions)
 }
 
 #[derive(Clone, Debug)]

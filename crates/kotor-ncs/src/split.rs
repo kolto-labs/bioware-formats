@@ -82,7 +82,9 @@ pub fn split(ins: &[Instruction]) -> Result<SplitProgram, SplitError> {
     let mut deferred: Vec<DeferredRegion> = Vec::new();
     let mut pending: Vec<PendingBlock> = Vec::new();
 
-    for i in start..ins.len() {
+    // Scan every instruction after the header; `start` tracks the next
+    // subroutine boundary independently of this fixed scan range.
+    for i in hdr_end + 1..ins.len() {
         match ins[i].op {
             "STORE_STATE" => {
                 let jmp = ins

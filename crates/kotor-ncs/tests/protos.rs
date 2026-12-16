@@ -4,8 +4,7 @@ use std::collections::HashMap;
 
 use common::{asm, AsmArg};
 use kotor_ncs::{
-    analyze, infer_prototypes, split, Arg, Cfg, Instruction, SplitProgram, SubId, SubKind,
-    Ty,
+    analyze, infer_prototypes, split, Arg, Cfg, Instruction, SplitProgram, SubId, SubKind, Ty,
 };
 
 use AsmArg::*;
