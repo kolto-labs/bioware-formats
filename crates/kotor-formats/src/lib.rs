@@ -18,6 +18,7 @@ pub mod erf;
 pub mod gff;
 pub mod ini;
 pub mod keybif;
+pub mod lip;
 pub mod ssf;
 pub mod strtok;
 pub mod tlk;

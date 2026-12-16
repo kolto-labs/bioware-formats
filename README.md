@@ -14,7 +14,7 @@ all read from.
 | --- | --- | --- |
 | [`kotor-ncs-isa`](crates/kotor-ncs-isa) | The NCS bytecode instruction set, as data | none |
 | [`kotor-ncs`](crates/kotor-ncs) | NCS reader/writer and DeNCS-algorithm decompiler | `kotor-ncs-isa` |
-| [`kotor-formats`](crates/kotor-formats) | GFF, 2DA, TLK, SSF, ERF/RIM readers and writers; KEY/BIF encoder | none |
+| [`kotor-formats`](crates/kotor-formats) | GFF, 2DA, TLK, SSF, ERF/RIM, and LIP readers and writers; KEY/BIF encoder | none |
 | [`kotor-diff`](crates/kotor-diff) | Compares two files and says what changed | `kotor-formats` |
 
 They are split so a consumer takes only what it needs. A script compiler can
@@ -28,6 +28,11 @@ and payloads. It preserves archive/resource order, lowercases ASCII resrefs,
 and rejects unsafe paths, duplicate identities and format overflows. The
 binary 2DA writer also supports tables with zero rows, writing an empty data
 pool after the column labels and row count.
+
+`kotor_formats::lip::LipFile` reads and writes standalone Odyssey LIP V1.0
+resources. It preserves finite duration and timestamp values, keyframe order,
+and every shape byte. The parser rejects trailing bytes after the declared
+keyframes. `validate_timeline` checks playback timing bounds and keyframe order.
 
 `kotor-diff` answers one question from two ends. A query tool compares resources
 structurally and can patch and merge them; an instruction-file editor needs the
