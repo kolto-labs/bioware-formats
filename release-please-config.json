@@ -1,10 +1,23 @@
 {
   "$schema": "https://raw.githubusercontent.com/googleapis/release-please/main/schemas/config.json",
   "packages": {
-    "crates/kotor-formats": {
-      "release-type": "rust",
-      "package-name": "kotor-formats",
-      "include-component-in-tag": false
+    ".": {
+      "release-type": "simple",
+      "include-component-in-tag": false,
+      "changelog-path": "crates/kotor-formats/CHANGELOG.md",
+      "version-file": "VERSION",
+      "extra-files": [
+        {
+          "type": "toml",
+          "path": "crates/kotor-formats/Cargo.toml",
+          "jsonpath": "$.package.version"
+        },
+        {
+          "type": "toml",
+          "path": "Cargo.lock",
+          "jsonpath": "$.package[?(@.name.value==\"kotor-formats\")].version"
+        }
+      ]
     },
     "crates/kotor-diff": {
       "release-type": "rust",
@@ -27,7 +40,6 @@
       "type": "linked-versions",
       "groupName": "kotor",
       "components": [
-        "kotor-formats",
         "kotor-diff",
         "kotor-ncs-isa",
         "kotor-ncs"

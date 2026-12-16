@@ -15,6 +15,19 @@ jobs:
       # Keeps a release PR open with the pending changelog and version bump.
       # Merging that PR is what tags the release.
       - uses: googleapis/release-please-action@v4
+        id: release
         with:
           config-file: release-please-config.json
           manifest-file: .release-please-manifest.json
+
+      # GitHub can mark a later-published component release as latest.
+      - name: Set the workspace release as latest
+        if: steps.release.outputs.releases_created == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          version=$(gh api "repos/$GITHUB_REPOSITORY/contents/.release-please-manifest.json?ref=$GITHUB_SHA" --jq .content |
+            base64 --decode |
+            jq -er '.["."] | select(test("^[0-9]+[.][0-9]+[.][0-9]+$"))')
+          gh release edit "v$version" --repo "$GITHUB_REPOSITORY" --latest

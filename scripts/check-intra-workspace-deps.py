@@ -16,6 +16,8 @@ that would have: intra-repository dependencies carry a path and nothing else.
 import json
 import subprocess
 import sys
+import tomllib
+from pathlib import Path
 
 
 def main() -> int:
@@ -27,6 +29,26 @@ def main() -> int:
             check=True,
         ).stdout
     )
+
+    for package in meta["packages"]:
+        manifest_path = Path(package["manifest_path"])
+        with manifest_path.open("rb") as manifest_file:
+            manifest = tomllib.load(manifest_file)
+        if not isinstance(manifest["package"].get("version"), str):
+            print(
+                f"{package['name']} must declare a literal [package] version "
+                "for Release Please's Cargo workspace plugin.",
+                file=sys.stderr,
+            )
+            return 1
+
+    canonical = json.loads(Path(".release-please-manifest.json").read_text())["."]
+    compatibility = next(
+        package["version"] for package in meta["packages"] if package["name"] == "kotor-formats"
+    )
+    if canonical != compatibility or canonical != Path("VERSION").read_text().strip():
+        print("Workspace release, VERSION, and kotor-formats versions differ.", file=sys.stderr)
+        return 1
 
     siblings = {package["name"] for package in meta["packages"]}
     offences = []
