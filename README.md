@@ -53,8 +53,10 @@ and rejects unsafe paths, duplicate identities and format overflows. The
 binary 2DA writer also supports tables with zero rows, writing an empty data
 pool after the column labels and row count.
 
-`odyssey_formats::mdl` writes static PC Odyssey MDL/MDX models from indexed
-textured geometry, with a separate UV layer for optional lightmaps.
+`odyssey_formats::mdl` writes PC Odyssey MDL/MDX tile models from indexed
+textured geometry, with a separate UV layer for optional lightmaps. Use
+`encode_animated_mesh` to add named clips and timed events. Clips can key
+position, XYZW rotation, and scale on the root and its mesh child.
 
 `odyssey_formats::pth::PathGraph` reads and writes ordered navigation points and
 directed edges for both KotOR editions. The writer creates contiguous connection

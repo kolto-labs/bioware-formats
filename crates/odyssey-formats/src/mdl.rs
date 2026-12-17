@@ -1,10 +1,14 @@
-//! Author a static PC Odyssey tile model with one renderable triangle mesh.
+//! Author a PC Odyssey tile model with one renderable triangle mesh.
 //! Each vertex has one unit normal and one texture coordinate. Split vertices
 //! at UV seams or hard edges. Static room meshes can carry a lightmap and
 //! separate per-vertex lightmap coordinates.
 
 use std::collections::HashMap;
 use std::io::{Error, ErrorKind, Result};
+
+mod animation;
+
+pub use animation::{Animation, AnimationEvent, AnimationTrack, Keyframe};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Edition {
@@ -113,6 +117,23 @@ pub fn encode_static_mesh_with_lightmap(
     lightmap: Lightmap<'_>,
 ) -> Result<ModelBytes> {
     encode_mesh(edition, name, texture, vertices, triangles, Some(lightmap))
+}
+
+/// Encode the same PC tile geometry with named clips for its root and mesh.
+/// Static geometry and the MDX vertex buffer retain the static encoder's layout.
+/// Rotation keys use XYZW quaternions, and times are in seconds.
+pub fn encode_animated_mesh(
+    edition: Edition,
+    name: &str,
+    texture: &str,
+    vertices: &[Vertex],
+    triangles: &[[u16; 3]],
+    lightmap: Option<Lightmap<'_>>,
+    animations: &[Animation<'_>],
+) -> Result<ModelBytes> {
+    let mut model = encode_mesh(edition, name, texture, vertices, triangles, lightmap)?;
+    animation::append(&mut model, edition, name, animations)?;
+    Ok(model)
 }
 
 fn encode_mesh(
