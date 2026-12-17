@@ -4,6 +4,8 @@
 
 use std::{borrow::Cow, fmt};
 
+use aurora_formats::block_compression::BlockCompression;
+
 const HEADER_SIZE: usize = 128;
 const RESERVED_SIZE: usize = HEADER_SIZE - 14;
 
@@ -45,19 +47,19 @@ impl PixelFormat {
         if width == 0 || height == 0 {
             return Err(TpcError("texture dimensions must be positive"));
         }
-        let width = usize::from(width);
-        let height = usize::from(height);
-        let (columns, rows, stride) = match self {
-            Self::Gray => (width, height, 1),
-            Self::Rgb => (width, height, 3),
-            Self::Rgba => (width, height, 4),
-            Self::Bc1 => (width.div_ceil(4), height.div_ceil(4), 8),
-            Self::Bc3 => (width.div_ceil(4), height.div_ceil(4), 16),
+        let uncompressed_size = |bytes_per_pixel| {
+            usize::from(width)
+                .checked_mul(usize::from(height))?
+                .checked_mul(bytes_per_pixel)
         };
-        columns
-            .checked_mul(rows)
-            .and_then(|pixels| pixels.checked_mul(stride))
-            .ok_or(TpcError("mip level size exceeds addressable memory"))
+        let size = match self {
+            Self::Bc1 => BlockCompression::Bc1.level_size(width.into(), height.into()),
+            Self::Bc3 => BlockCompression::Bc3.level_size(width.into(), height.into()),
+            Self::Gray => uncompressed_size(1),
+            Self::Rgb => uncompressed_size(3),
+            Self::Rgba => uncompressed_size(4),
+        };
+        size.ok_or(TpcError("mip level size exceeds addressable memory"))
     }
 }
 
