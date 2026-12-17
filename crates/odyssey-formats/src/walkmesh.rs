@@ -1,4 +1,4 @@
-//! Author Odyssey area walkmeshes (BWM V1.0, type 1).
+//! Author Odyssey area and object walkmeshes (BWM V1.0).
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Error, ErrorKind, Result};
 
@@ -29,7 +29,7 @@ pub struct Triangle {
 }
 
 const NONE: u32 = u32::MAX;
-const AREA_HEADER_SIZE: usize = 136;
+const HEADER_SIZE: usize = 136;
 
 fn invalid(reason: &str) -> Error {
     Error::new(ErrorKind::InvalidInput, reason)
@@ -47,7 +47,7 @@ fn section(cursor: &mut u32, count: usize, stride: u32) -> Result<u32> {
         .ok()
         .and_then(|n| n.checked_mul(stride))
         .and_then(|size| start.checked_add(size))
-        .ok_or_else(|| invalid("WOK exceeds 32-bit offsets"))?;
+        .ok_or_else(|| invalid("walkmesh exceeds 32-bit offsets"))?;
     Ok(start)
 }
 
@@ -70,6 +70,105 @@ fn plane(points: [[f32; 3]; 3]) -> Result<[f32; 4]> {
         return Err(invalid("unrepresentable plane coefficient"));
     }
     Ok([n[0] as f32, n[1] as f32, n[2] as f32, d])
+}
+
+/// One door or placeable collision face, in model-local coordinates.
+#[derive(Clone, Copy, Debug)]
+pub struct ObjectTriangle {
+    pub vertices: [u32; 3],
+    pub material: u32,
+}
+
+/// The hook positions and model position stored in a type 0 walkmesh.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ObjectPlacement {
+    pub relative_hooks: [[f32; 3]; 2],
+    pub absolute_hooks: [[f32; 3]; 2],
+    pub position: [f32; 3],
+}
+
+fn geometry_sections(vertices: usize, faces: usize, size: &mut u32) -> Result<[u32; 7]> {
+    let verts = section(size, vertices, 12)?;
+    let indices = section(size, faces, 12)?;
+    let materials = section(size, faces, 4)?;
+    let normals = section(size, faces, 12)?;
+    let distances = section(size, faces, 4)?;
+    Ok([
+        vertices as u32,
+        verts,
+        faces as u32,
+        indices,
+        materials,
+        normals,
+        distances,
+    ])
+}
+
+fn write_geometry(
+    out: &mut Vec<u8>,
+    vertices: &[[f32; 3]],
+    faces: impl Iterator<Item = ([u32; 3], u32)> + Clone,
+    planes: &[[f32; 4]],
+) {
+    for v in vertices {
+        words(out, v.map(f32::to_bits));
+    }
+    for (indices, _) in faces.clone() {
+        words(out, indices);
+    }
+    words(out, faces.map(|(_, material)| material));
+    for p in planes {
+        words(out, p[..3].iter().map(|x| x.to_bits()));
+    }
+    words(out, planes.iter().map(|p| p[3].to_bits()));
+}
+
+/// Encode a type 0 door or placeable walkmesh (DWK or PWK).
+///
+/// The object format keeps input face order and uses no area navigation tables.
+/// An empty collision mesh is valid and can still carry use hooks.
+pub fn encode_object(
+    vertices: &[[f32; 3]],
+    triangles: &[ObjectTriangle],
+    placement: ObjectPlacement,
+) -> Result<Vec<u8>> {
+    let vectors = placement
+        .relative_hooks
+        .into_iter()
+        .chain(placement.absolute_hooks)
+        .chain([placement.position]);
+    if vertices
+        .iter()
+        .flatten()
+        .copied()
+        .chain(vectors.clone().flatten())
+        .any(|value| !value.is_finite())
+    {
+        return Err(invalid("nonfinite coordinate"));
+    }
+    let mut size = HEADER_SIZE as u32;
+    let sections = geometry_sections(vertices.len(), triangles.len(), &mut size)?;
+    let mut planes = Vec::with_capacity(triangles.len());
+    for face in triangles {
+        let [a, b, c] = face.vertices.map(|index| vertices.get(index as usize));
+        let (Some(a), Some(b), Some(c)) = (a, b, c) else {
+            return Err(invalid("object walkmesh vertex index out of range"));
+        };
+        planes.push(plane([*a, *b, *c])?);
+    }
+    let mut out = Vec::with_capacity(size as usize);
+    out.extend(b"BWM V1.0");
+    words(&mut out, [0]);
+    words(&mut out, vectors.flatten().map(f32::to_bits));
+    words(&mut out, sections);
+    words(&mut out, [0; 9]);
+    write_geometry(
+        &mut out,
+        vertices,
+        triangles.iter().map(|face| (face.vertices, face.material)),
+        &planes,
+    );
+    Ok(out)
 }
 
 type Node = [u32; 11];
@@ -137,12 +236,8 @@ pub fn encode_area(
     if triangles.is_empty() {
         return Err(invalid("area needs at least one triangle"));
     }
-    let mut size = AREA_HEADER_SIZE as u32;
-    let verts = section(&mut size, vertices.len(), 12)?;
-    let indices = section(&mut size, triangles.len(), 12)?;
-    let materials = section(&mut size, triangles.len(), 4)?;
-    let normals = section(&mut size, triangles.len(), 12)?;
-    let distances = section(&mut size, triangles.len(), 4)?;
+    let mut size = HEADER_SIZE as u32;
+    let sections = geometry_sections(vertices.len(), triangles.len(), &mut size)?;
     let node_count = triangles.len() * 2 - 1; // bounded by the section checks above
     let bounds = section(&mut size, node_count, 44)?;
     if vertices
@@ -276,16 +371,10 @@ pub fn encode_area(
     words(&mut out, [1]);
     words(&mut out, [0; 12]);
     words(&mut out, position.map(f32::to_bits));
+    words(&mut out, sections);
     words(
         &mut out,
         [
-            vertices.len() as u32,
-            verts,
-            faces.len() as u32,
-            indices,
-            materials,
-            normals,
-            distances,
             node_count as u32,
             bounds,
             0,
@@ -297,17 +386,12 @@ pub fn encode_area(
             perimeter_offset,
         ],
     );
-    for v in vertices {
-        words(&mut out, v.map(f32::to_bits));
-    }
-    for f in &faces {
-        words(&mut out, f.vertices);
-    }
-    words(&mut out, faces.iter().map(|f| f.surface.row));
-    for p in &planes {
-        words(&mut out, p[..3].iter().map(|x| x.to_bits()));
-    }
-    words(&mut out, planes.iter().map(|p| p[3].to_bits()));
+    write_geometry(
+        &mut out,
+        vertices,
+        faces.iter().map(|face| (face.vertices, face.surface.row)),
+        &planes,
+    );
     words(&mut out, nodes.into_iter().flatten());
     words(&mut out, adjacency.into_iter().flatten());
     words(&mut out, edges.into_iter().flatten());
@@ -322,7 +406,7 @@ pub fn encode_area(
 /// bytes are retained. To turn a module room into a reusable kit component,
 /// pass the negative of the room's LYT position.
 pub fn translate_area(bytes: &[u8], delta: [f32; 3]) -> Result<Vec<u8>> {
-    if bytes.len() < AREA_HEADER_SIZE || &bytes[..12] != b"BWM V1.0\x01\x00\x00\x00" {
+    if bytes.len() < HEADER_SIZE || &bytes[..12] != b"BWM V1.0\x01\x00\x00\x00" {
         return Err(invalid("expected a BWM V1.0 area walkmesh"));
     }
     if delta.iter().any(|x| !x.is_finite()) {
@@ -340,7 +424,7 @@ pub fn translate_area(bytes: &[u8], delta: [f32; 3]) -> Result<Vec<u8>> {
             .and_then(|size| offset.checked_add(size))
             .filter(|end| *end <= bytes.len())
             .ok_or_else(|| invalid("truncated walkmesh section"))?;
-        if offset < AREA_HEADER_SIZE {
+        if offset < HEADER_SIZE {
             return Err(invalid("walkmesh section overlaps the header"));
         }
         Ok(offset..end)
@@ -419,6 +503,46 @@ mod tests {
     use super::*;
 
     #[test]
+    fn object_walkmesh_writes_hooks_vertical_planes_and_no_area_tables() {
+        let placement = ObjectPlacement {
+            relative_hooks: [[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]],
+            absolute_hooks: [[7.0, 8.0, 9.0], [10.0, 11.0, 12.0]],
+            position: [13.0, 14.0, 15.0],
+        };
+        let vertices = [[2.0, 0.0, 0.0], [2.0, 1.0, 0.0], [2.0, 0.0, 1.0]];
+        let triangle = ObjectTriangle {
+            vertices: [0, 1, 2],
+            material: 7,
+        };
+        let bytes = encode_object(&vertices, &[triangle], placement).unwrap();
+        assert_eq!(&bytes[..12], b"BWM V1.0\0\0\0\0");
+        let word = |offset| u32::from_le_bytes(bytes[offset..offset + 4].try_into().unwrap());
+        assert_eq!(
+            (12..72)
+                .step_by(4)
+                .map(&word)
+                .map(f32::from_bits)
+                .collect::<Vec<_>>(),
+            (1..=15).map(|v| v as f32).collect::<Vec<_>>()
+        );
+        assert_eq!(
+            (72..100).step_by(4).map(&word).collect::<Vec<_>>(),
+            [3, 136, 1, 172, 184, 188, 200]
+        );
+        assert_eq!(&bytes[100..136], &[0; 36]);
+        assert_eq!(word(184), 7);
+        assert_eq!(f32::from_bits(word(188)), 1.0);
+        assert_eq!(f32::from_bits(word(200)), -2.0);
+        assert_eq!(bytes.len(), 204);
+        assert_eq!(
+            encode_object(&[], &[], placement).unwrap().len(),
+            HEADER_SIZE
+        );
+        assert!(encode_object(&vertices[..2], &[triangle], placement).is_err());
+        assert!(encode_object(&[[2.0, 0.0, 0.0]; 3], &[triangle], placement).is_err());
+    }
+
+    #[test]
     fn translation_preserves_topology_and_moves_the_collision_surfaces() {
         let vertices = [[0.0, 0.0, 0.0], [2.0, 0.0, 2.0], [0.0, 2.0, 2.0]];
         let faces = [Triangle {
@@ -450,10 +574,7 @@ mod tests {
         let distance = f32::from_bits(word(&translated, offset(96)));
         let dot = (0..3).map(|axis| normal[axis] * delta[axis]).sum::<f32>();
         assert!((distance + dot).abs() < 0.000_001);
-        assert_eq!(
-            &translated[..AREA_HEADER_SIZE],
-            &original[..AREA_HEADER_SIZE]
-        );
+        assert_eq!(&translated[..HEADER_SIZE], &original[..HEADER_SIZE]);
         assert_eq!(
             &translated[offset(84)..offset(96)],
             &original[offset(84)..offset(96)]
