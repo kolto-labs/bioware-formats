@@ -298,6 +298,36 @@ impl ErfFile {
         Ok(())
     }
 
+    /// Insert a resource with its exact native directory name.
+    ///
+    /// This supports names found in retail capsules, including embedded
+    /// spaces. Use `ArchiveDirectory` to inspect the serialized identity.
+    pub fn upsert_exact_resource(&mut self, resource: Resource) -> Result<()> {
+        if !self.loaded {
+            return Err(PatchError::erf(
+                2,
+                "Unable to add resource to file, no ERF file is open!",
+            ));
+        }
+        let name = &resource.resref;
+        if name.is_empty()
+            || name.len() > 16
+            || name.starts_with(' ')
+            || name.ends_with([' ', '.'])
+            || !name
+                .bytes()
+                .all(|b| (b' '..=b'~').contains(&b) && !b"<>:\"/\\|?*".contains(&b))
+        {
+            return Err(PatchError::erf(
+                2,
+                format!("Invalid exact resource name: {name:?}"),
+            ));
+        }
+        self.store_resource(resource);
+        self.dirty = true;
+        Ok(())
+    }
+
     fn store_resource(&mut self, resource: Resource) {
         match self.position_of(&resource.resref, resource.res_type) {
             Some(index) => self.resources[index] = resource,
@@ -854,6 +884,47 @@ mod tests {
                 assert_eq!(payload, resource.data);
                 assert_eq!(payload.as_ptr(), bytes[entry.offset as usize..].as_ptr());
             }
+        }
+    }
+
+    #[test]
+    fn exact_capsule_names_with_spaces_keep_distinct_directory_identities() {
+        let resource = |name: &str, data: u8| Resource {
+            resref: name.to_owned(),
+            res_type: extension_to_res_type("tpc"),
+            reserved_erf: 0,
+            reserved_rim: 0,
+            data: vec![data],
+        };
+
+        for kind in [ArchiveKind::Erf, ArchiveKind::Rim] {
+            let mut archive = ErfFile::create("original", kind);
+            archive
+                .upsert_exact_resource(resource("tech01 copy", 1))
+                .unwrap();
+            archive.upsert_resource(resource("tech01copy", 2)).unwrap();
+            archive
+                .upsert_exact_resource(resource("TECH01 COPY", 3))
+                .unwrap();
+            assert!(archive
+                .upsert_exact_resource(resource("../foreign", 4))
+                .is_err());
+
+            let bytes = archive.to_bytes().unwrap();
+            let directory = ArchiveDirectory::parse(&bytes, "original").unwrap();
+            let entries: Vec<_> = directory
+                .entries()
+                .map(|entry| {
+                    (
+                        latin1::decode_nul_terminated(entry.resref),
+                        directory.payload(entry).unwrap()[0],
+                    )
+                })
+                .collect();
+            assert_eq!(
+                entries,
+                [("TECH01 COPY".into(), 3), ("tech01copy".into(), 2)]
+            );
         }
     }
 
