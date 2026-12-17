@@ -29,6 +29,7 @@ pub struct Triangle {
 }
 
 const NONE: u32 = u32::MAX;
+const AREA_HEADER_SIZE: usize = 136;
 
 fn invalid(reason: &str) -> Error {
     Error::new(ErrorKind::InvalidInput, reason)
@@ -136,7 +137,7 @@ pub fn encode_area(
     if triangles.is_empty() {
         return Err(invalid("area needs at least one triangle"));
     }
-    let mut size = 136u32;
+    let mut size = AREA_HEADER_SIZE as u32;
     let verts = section(&mut size, vertices.len(), 12)?;
     let indices = section(&mut size, triangles.len(), 12)?;
     let materials = section(&mut size, triangles.len(), 4)?;
@@ -312,4 +313,156 @@ pub fn encode_area(
     words(&mut out, edges.into_iter().flatten());
     words(&mut out, ends);
     Ok(out)
+}
+
+/// Translate the baked coordinates of a binary Odyssey area walkmesh.
+///
+/// Updates vertices, face-plane distances and AABB corners without rebuilding
+/// the mesh. Header metadata, normals, topology, transitions and trailing
+/// bytes are retained. To turn a module room into a reusable kit component,
+/// pass the negative of the room's LYT position.
+pub fn translate_area(bytes: &[u8], delta: [f32; 3]) -> Result<Vec<u8>> {
+    if bytes.len() < AREA_HEADER_SIZE || &bytes[..12] != b"BWM V1.0\x01\x00\x00\x00" {
+        return Err(invalid("expected a BWM V1.0 area walkmesh"));
+    }
+    if delta.iter().any(|x| !x.is_finite()) {
+        return Err(invalid("nonfinite walkmesh translation"));
+    }
+
+    let header =
+        |offset| u32::from_le_bytes(bytes[offset..offset + 4].try_into().unwrap()) as usize;
+    let range = |count: usize, offset: usize, stride: usize| {
+        if count == 0 {
+            return Ok(0..0);
+        }
+        let end = count
+            .checked_mul(stride)
+            .and_then(|size| offset.checked_add(size))
+            .filter(|end| *end <= bytes.len())
+            .ok_or_else(|| invalid("truncated walkmesh section"))?;
+        if offset < AREA_HEADER_SIZE {
+            return Err(invalid("walkmesh section overlaps the header"));
+        }
+        Ok(offset..end)
+    };
+
+    let face_count = header(80);
+    let vertices = range(header(72), header(76), 12)?;
+    let indices = range(face_count, header(84), 12)?;
+    let materials = range(face_count, header(88), 4)?;
+    let normals = range(face_count, header(92), 12)?;
+    let distances = range(face_count, header(96), 4)?;
+    let bounds = range(header(100), header(104), 44)?;
+    let adjacency = range(header(112), header(116), 12)?;
+    let edges = range(header(120), header(124), 8)?;
+    let perimeters = range(header(128), header(132), 4)?;
+    let mut sections = [
+        &vertices,
+        &indices,
+        &materials,
+        &normals,
+        &distances,
+        &bounds,
+        &adjacency,
+        &edges,
+        &perimeters,
+    ];
+    sections.sort_unstable_by_key(|section| section.start);
+    if sections.windows(2).any(|pair| pair[0].end > pair[1].start) {
+        return Err(invalid("walkmesh sections overlap"));
+    }
+
+    let mut output = bytes.to_vec();
+    if delta == [0.0; 3] {
+        return Ok(output);
+    }
+    let component = |offset| {
+        f64::from(f32::from_le_bytes(
+            bytes[offset..offset + 4].try_into().unwrap(),
+        ))
+    };
+    let mut replace = |offset, value: f64| {
+        let value = value as f32;
+        if !value.is_finite() {
+            return Err(invalid("nonfinite translated walkmesh coordinate or plane"));
+        }
+        output[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+        Ok(())
+    };
+    for start in vertices
+        .step_by(12)
+        .chain(bounds.step_by(44).flat_map(|node| [node, node + 12]))
+    {
+        for (axis, shift) in delta.into_iter().enumerate() {
+            if shift != 0.0 {
+                let offset = start + axis * 4;
+                replace(offset, component(offset) + f64::from(shift))?;
+            }
+        }
+    }
+
+    for (start, distance) in normals.step_by(12).zip(distances.step_by(4)) {
+        let shift: f64 = delta
+            .into_iter()
+            .enumerate()
+            .map(|(axis, shift)| component(start + axis * 4) * f64::from(shift))
+            .sum();
+        if shift != 0.0 {
+            replace(distance, component(distance) - shift)?;
+        }
+    }
+    Ok(output)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn translation_preserves_topology_and_moves_the_collision_surfaces() {
+        let vertices = [[0.0, 0.0, 0.0], [2.0, 0.0, 2.0], [0.0, 2.0, 2.0]];
+        let faces = [Triangle {
+            vertices: [0, 1, 2],
+            surface: Surface::standard(1),
+            transitions: [Some(7), None, None],
+        }];
+        let mut original = encode_area(&vertices, &faces, [8.0, 9.0, 10.0]).unwrap();
+        original.extend_from_slice(b"opaque tail");
+        let delta = [11.0, -7.0, 5.0];
+        let translated = translate_area(&original, delta).unwrap();
+        let word = |bytes: &[u8], offset| {
+            u32::from_le_bytes(bytes[offset..offset + 4].try_into().unwrap())
+        };
+        let offset = |header| word(&original, header) as usize;
+        let point = |bytes: &[u8], offset| -> [f32; 3] {
+            std::array::from_fn(|axis| f32::from_bits(word(bytes, offset + axis * 4)))
+        };
+
+        for (index, source) in vertices.iter().enumerate() {
+            let expected = std::array::from_fn(|axis| source[axis] + delta[axis]);
+            assert_eq!(point(&translated, offset(76) + index * 12), expected);
+        }
+        let bounds = offset(104);
+        assert_eq!(point(&translated, bounds), [11.0, -7.0, 5.0]);
+        assert_eq!(point(&translated, bounds + 12), [13.0, -5.0, 7.0]);
+
+        let normal = point(&translated, offset(92));
+        let distance = f32::from_bits(word(&translated, offset(96)));
+        let dot = (0..3).map(|axis| normal[axis] * delta[axis]).sum::<f32>();
+        assert!((distance + dot).abs() < 0.000_001);
+        assert_eq!(
+            &translated[..AREA_HEADER_SIZE],
+            &original[..AREA_HEADER_SIZE]
+        );
+        assert_eq!(
+            &translated[offset(84)..offset(96)],
+            &original[offset(84)..offset(96)]
+        );
+        assert_eq!(&translated[bounds + 24..], &original[bounds + 24..]);
+        assert_eq!(translate_area(&original, [0.0; 3]).unwrap(), original);
+
+        let vertices_offset = original[76..80].to_vec();
+        original[96..100].copy_from_slice(&vertices_offset);
+        assert!(translate_area(&original, delta).is_err());
+    }
 }
