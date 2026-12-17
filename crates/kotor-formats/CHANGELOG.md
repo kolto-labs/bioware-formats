@@ -1,5 +1,32 @@
 # Changelog
 
+## [0.5.0](https://github.com/kolto-labs/bioware-formats/compare/v0.4.0...v0.5.0) (2026-12-17)
+
+
+### Features
+
+* add opt-in source-preserving GFF and Infinity 2DA writes ([#44](https://github.com/kolto-labs/bioware-formats/issues/44)) ([11be59d](https://github.com/kolto-labs/bioware-formats/commit/11be59dc5152fd3001cf158c70dfe1ff6b15f8ac))
+* **aurora:** read and write native BioWare DDS ([#46](https://github.com/kolto-labs/bioware-formats/issues/46)) ([6b1a6e8](https://github.com/kolto-labs/bioware-formats/commit/6b1a6e81c401e1f901498fed22e3874828aa1a8a))
+* **aurora:** share JRL quest definitions with Odyssey ([#42](https://github.com/kolto-labs/bioware-formats/issues/42)) ([cdf4346](https://github.com/kolto-labs/bioware-formats/commit/cdf4346310cbc55fd34b7e8ecbaffa84b73727ae))
+* **formats:** encode static PC Odyssey MDL and MDX geometry ([#19](https://github.com/kolto-labs/bioware-formats/issues/19)) ([d94c7c2](https://github.com/kolto-labs/bioware-formats/commit/d94c7c21e33a55dc6d276a5acddd436892c88e05))
+* **infinity:** inspect KEY V1 and rename resource references ([#35](https://github.com/kolto-labs/bioware-formats/issues/35)) ([655ddee](https://github.com/kolto-labs/bioware-formats/commit/655ddee40f7cc35c5c7af1636a437d225176431b))
+* **odyssey:** author Odyssey path graphs ([#23](https://github.com/kolto-labs/bioware-formats/issues/23)) ([c6ac77c](https://github.com/kolto-labs/bioware-formats/commit/c6ac77c3f04514c3bd570c7ca3fd8fceef3340f7))
+* **odyssey:** decode BC1 and BC3 TPC mip pixels ([#43](https://github.com/kolto-labs/bioware-formats/issues/43)) ([7db4f71](https://github.com/kolto-labs/bioware-formats/commit/7db4f7147e38efb1a756febb1c24e1c254ee13a9))
+* **odyssey:** encode animation tracks for PC tile models ([#50](https://github.com/kolto-labs/bioware-formats/issues/50)) ([5ce884b](https://github.com/kolto-labs/bioware-formats/commit/5ce884bdfd8d2b7aa3084bd8dd95ca87c6cbe00a))
+* **odyssey:** encode door and placeable collision walkmeshes ([#49](https://github.com/kolto-labs/bioware-formats/issues/49)) ([1a8ce23](https://github.com/kolto-labs/bioware-formats/commit/1a8ce23fd68f51f720f9a052bb9052fc3d311d12))
+* **odyssey:** encode Odyssey area walkmeshes ([#12](https://github.com/kolto-labs/bioware-formats/issues/12)) ([7f6b7d5](https://github.com/kolto-labs/bioware-formats/commit/7f6b7d58923b2aae606d1864782c3e667911a8c2))
+* **odyssey:** inspect and edit native save party tables ([#39](https://github.com/kolto-labs/bioware-formats/issues/39)) ([e65333b](https://github.com/kolto-labs/bioware-formats/commit/e65333b89fbce3e80e6b814e0189afa34555f795))
+* **odyssey:** inspect and edit saved inventory item state ([#40](https://github.com/kolto-labs/bioware-formats/issues/40)) ([d23736d](https://github.com/kolto-labs/bioware-formats/commit/d23736dd1a61adf35681b0ca1dff5d98d92fecff))
+* **odyssey:** read and edit save global variable tables ([#37](https://github.com/kolto-labs/bioware-formats/issues/37)) ([cc12bc8](https://github.com/kolto-labs/bioware-formats/commit/cc12bc88042c82af347ddc5b095e712aabbdecfc))
+* **odyssey:** read and write BC1 and BC3 DDS textures ([#45](https://github.com/kolto-labs/bioware-formats/issues/45)) ([ac0b0cf](https://github.com/kolto-labs/bioware-formats/commit/ac0b0cffa65905a67bd4096ccf5afb32c12cd297))
+* **odyssey:** translate baked area walkmesh coordinates ([#48](https://github.com/kolto-labs/bioware-formats/issues/48)) ([c0139db](https://github.com/kolto-labs/bioware-formats/commit/c0139dbbd4998b9295ae3e8e79af5b2c810a6c24))
+* **odyssey:** write exact capsule resource names ([#52](https://github.com/kolto-labs/bioware-formats/issues/52)) ([eb386f9](https://github.com/kolto-labs/bioware-formats/commit/eb386f94e57d85c9461d381fee3cc7de350add7d))
+
+
+### Bug Fixes
+
+* **infinity:** preserve surplus cells in stock 2DA rows ([#41](https://github.com/kolto-labs/bioware-formats/issues/41)) ([a9c9a10](https://github.com/kolto-labs/bioware-formats/commit/a9c9a10112e814e18c998b0f4be4b7f7f9636515))
+
 ## [0.4.0](https://github.com/kolto-labs/kotor-formats/compare/v0.3.0...v0.4.0) (2026-12-16)
 
 
