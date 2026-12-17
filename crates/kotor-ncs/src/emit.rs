@@ -96,6 +96,18 @@ pub fn emit_program(
     globals: Option<&GlobalTable>,
     protos: &[(SubId, SubInfo, EmitBody)],
 ) -> String {
+    emit_parts(
+        structs,
+        globals,
+        protos.iter().map(|(id, info, body)| (*id, info, body)),
+    )
+}
+
+pub(crate) fn emit_parts<'a>(
+    structs: &StructTable,
+    globals: Option<&GlobalTable>,
+    protos: impl Iterator<Item = (SubId, &'a SubInfo, &'a EmitBody)> + Clone,
+) -> String {
     let mut out = String::new();
 
     let struct_decls: Vec<_> = structs.decls().collect();
@@ -134,7 +146,7 @@ pub fn emit_program(
     }
 
     let users: Vec<_> = protos
-        .iter()
+        .clone()
         .filter(|(id, _, _)| matches!(id, SubId::User(_)))
         .collect();
     if !users.is_empty() {
@@ -147,7 +159,6 @@ pub fn emit_program(
     }
 
     let bodies: Vec<_> = protos
-        .iter()
         .filter(|(id, _, _)| matches!(id, SubId::User(_) | SubId::Main))
         .collect();
     for (i, (id, info, body)) in bodies.iter().enumerate() {
