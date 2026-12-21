@@ -1,0 +1,24 @@
+name: Verify TPC flipbooks on native Intel macOS
+on:
+  push:
+    branches: [cairo/verify-tpc-flipbook-intel-6a57ba6]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: macos-15-intel
+    env:
+      RUSTFLAGS: -D warnings
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 6a57ba6ee8a2daad005e99a472ec33a2377e2ea4
+          persist-credentials: false
+      - name: Verify source commit and native architecture
+        run: |
+          test "$(git rev-parse HEAD)" = 6a57ba6ee8a2daad005e99a472ec33a2377e2ea4
+          test "$(uname -m)" = x86_64
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --locked --workspace --all-targets
+      - run: cargo test --locked --workspace
