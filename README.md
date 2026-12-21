@@ -71,6 +71,12 @@ tree whose first entry is the root. Each face must appear in exactly one leaf.
 This writes the model's AABB node. Area walkmesh files use the separate
 `odyssey_formats::walkmesh` API.
 
+Use `encode_static_tile_with_lights` for a static tile with lights directly
+under its root. A light can supply position, optional static color and
+intensity controllers, and flare textures with their sizes, positions, and
+color shifts. Render meshes, an optional AABB mesh, and lights are written in
+that order. A light-only model has an empty MDX.
+
 Use `encode_animated_mesh` to add named clips and
 timed events to a single mesh. Clips can key
 position, XYZW rotation, and scale on the root and its mesh child.
