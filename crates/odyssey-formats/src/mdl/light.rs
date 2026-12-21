@@ -1,10 +1,11 @@
 //! Static light nodes for PC Odyssey tile models.
 
-use super::{array, floats, invalid, resref, short, word, Result};
+use super::{
+    array, floats, invalid, resref, static_controller_size, word, write_static_controllers, Result,
+};
 
 const LIGHT_HEADER_SIZE: usize = 92;
 const NODE_HEADER_SIZE: usize = 80;
-const CONTROLLER_SIZE: usize = 16;
 
 #[derive(Clone, Copy, Debug)]
 pub struct TileFlare<'a> {
@@ -85,7 +86,7 @@ impl StaticTileLight<'_> {
                 .sum::<usize>()
             + self
                 .controllers()
-                .map(|(_, v)| CONTROLLER_SIZE + (v.len() + 1) * 4)
+                .map(|(_, v)| static_controller_size(v))
                 .sum::<usize>()
     }
 
@@ -127,22 +128,12 @@ impl StaticTileLight<'_> {
             }
         }
 
-        let controllers = next;
-        let count = self.controllers().count();
-        let data = controllers + count * CONTROLLER_SIZE;
-        let mut word_index = 0;
-        for (index, (kind, values)) in self.controllers().enumerate() {
-            let row = controllers + index * CONTROLLER_SIZE;
-            word(out, row, kind);
-            short(out, row + 4, u16::MAX);
-            short(out, row + 6, 1);
-            short(out, row + 8, word_index as u16);
-            short(out, row + 10, (word_index + 1) as u16);
-            out[row + 12] = values.len() as u8;
-            floats(out, data + (word_index + 1) * 4, values);
-            word_index += values.len() + 1;
-        }
-        array(out, node + 56, controllers, count);
-        array(out, node + 68, data, word_index);
+        write_static_controllers(
+            out,
+            node,
+            next,
+            self.controllers().count(),
+            self.controllers(),
+        );
     }
 }
