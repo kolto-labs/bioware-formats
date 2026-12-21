@@ -204,20 +204,16 @@ impl ModelBytes {
         Ok(self)
     }
 
-    /// Set the model header fields without changing mesh or animation data.
+    /// Set shared PC Odyssey model header fields without changing geometry or animations.
     pub fn with_tile_settings(mut self, settings: TileSettings) -> Result<Self> {
         if !settings.animation_scale.is_finite() {
             return Err(invalid("tile animation scale must be finite"));
         }
-        if !self.mdl.starts_with(&[0; 4]) {
-            return Err(invalid("expected a PC binary MDL"));
+        let header = pc_model_geometry(&self.mdl)?;
+        if ModelClassification::from_byte(header[80]).is_none() {
+            return Err(invalid("unknown PC Odyssey model classification"));
         }
-        let header = self
-            .mdl
-            .get_mut(12..148)
-            .filter(|header| header[76] == 2 && header[80] == 2)
-            .ok_or_else(|| invalid("expected a complete PC tile model header"))?;
-        settings.write(header);
+        settings.write(&mut self.mdl[MDL_PREAMBLE..]);
         Ok(self)
     }
 }

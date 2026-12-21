@@ -108,7 +108,10 @@ mod tests {
                     &[],
                 )
             };
-            let pair = encode(&blade).unwrap();
+            let pair = encode(&blade)
+                .unwrap()
+                .with_tile_settings(super::super::TileSettings::default())
+                .unwrap();
             assert!(pair.mdx.is_empty());
             let g = &pair.mdl[MDL_PREAMBLE..];
             let word = |i| u32::from_le_bytes(g[i..i + 4].try_into().unwrap());
