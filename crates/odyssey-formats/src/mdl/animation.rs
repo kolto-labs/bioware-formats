@@ -102,11 +102,41 @@ pub struct TileAnimation<'a> {
     pub meshes: &'a [TileAnimationMesh<'a>],
 }
 
+/// A scalar animation controller on an Odyssey light.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LightScalarProperty {
+    Radius,
+    ShadowRadius,
+    VerticalDisplacement,
+    Multiplier,
+}
+
+impl LightScalarProperty {
+    fn controller_id(self) -> u32 {
+        match self {
+            Self::Radius => 88,
+            Self::ShadowRadius => 96,
+            Self::VerticalDisplacement => 100,
+            Self::Multiplier => 140,
+        }
+    }
+}
+
+/// Timed light values. Bézier rows store the value followed by two handles.
+#[derive(Clone, Copy, Debug)]
+pub enum TileLightTrack<'a> {
+    Color(&'a [Keyframe<3>]),
+    ColorBezier(&'a [Keyframe<9>]),
+    Scalar(LightScalarProperty, &'a [Keyframe<1>]),
+    ScalarBezier(LightScalarProperty, &'a [Keyframe<3>]),
+}
+
 /// A timed controller on a tile node.
 #[derive(Clone, Copy, Debug)]
 pub enum TileNodeTrack<'a> {
     Transform(AnimationTrack<'a>),
     PackedOrientation(&'a [PackedOrientationKey]),
+    Light(TileLightTrack<'a>),
     /// Opacity of a render mesh.
     MeshAlpha(&'a [Keyframe<1>]),
     /// Opacity followed by its two scalar control handles in file order.
@@ -192,6 +222,7 @@ pub(super) fn append<'a>(
         geometry_nodes,
         1..names.len(),
         0..0,
+        0..0,
         &clips,
     )
 }
@@ -211,6 +242,7 @@ pub(super) fn append_hierarchy(
     parents: &[usize],
     geometry_nodes: u32,
     render_meshes: std::ops::Range<usize>,
+    lights: std::ops::Range<usize>,
     emitters: std::ops::Range<usize>,
     animations: &[TileHierarchyAnimation<'_>],
 ) -> Result<()> {
@@ -271,6 +303,14 @@ pub(super) fn append_hierarchy(
                 return Err(invalid(
                     "mesh alpha and self-illumination keys require a render mesh",
                 ));
+            }
+            if !lights.contains(&id)
+                && target
+                    .tracks
+                    .iter()
+                    .any(|track| matches!(track, TileNodeTrack::Light(_)))
+            {
+                return Err(invalid("light animation keys require a light node"));
             }
             if !target.tracks.is_empty() {
                 nodes[id].tracks = target.tracks;
@@ -404,7 +444,7 @@ fn write_node(
     }
     floats(mdl, node + 28, &[1.]);
 
-    let mut ordered = [None; 6];
+    let mut ordered = [None; 11];
     for track in tracks {
         let kind = match track {
             TileNodeTrack::Transform(
@@ -419,6 +459,10 @@ fn write_node(
             TileNodeTrack::MeshSelfIllumination(_)
             | TileNodeTrack::MeshSelfIlluminationBezier(_) => 4,
             TileNodeTrack::MeshAlpha(_) | TileNodeTrack::MeshAlphaBezier(_) => 5,
+            TileNodeTrack::Light(TileLightTrack::Color(_) | TileLightTrack::ColorBezier(_)) => 6,
+            TileNodeTrack::Light(
+                TileLightTrack::Scalar(property, _) | TileLightTrack::ScalarBezier(property, _),
+            ) => 7 + *property as usize,
         };
         if ordered[kind].replace(*track).is_some() {
             return Err(invalid("duplicate animation track on one node"));
@@ -474,6 +518,18 @@ fn write_node(
             TileNodeTrack::MeshAlpha(keys) => {
                 write_track(mdl, at, data, 132, keys, length, false)?;
             }
+            TileNodeTrack::Light(light) => match light {
+                TileLightTrack::Color(keys) => write_track(mdl, at, data, 76, keys, length, false)?,
+                TileLightTrack::ColorBezier(keys) => {
+                    write_track(mdl, at, data, 76, keys, length, true)?
+                }
+                TileLightTrack::Scalar(property, keys) => {
+                    write_track(mdl, at, data, property.controller_id(), keys, length, false)?;
+                }
+                TileLightTrack::ScalarBezier(property, keys) => {
+                    write_track(mdl, at, data, property.controller_id(), keys, length, true)?;
+                }
+            },
         }
     }
     array(mdl, node + 56, relative(table), tracks.len());
