@@ -493,6 +493,7 @@ pub fn encode_static_tile_hierarchy(
         &[],
         &[],
         TileMeshProperties::default(),
+        &[],
     )
     .map(|(model, _, _)| model)
 }
@@ -671,6 +672,24 @@ pub struct TileFaceMaterials<'a> {
     pub materials: &'a [u32],
 }
 
+/// Optional time-zero alpha and self-illumination controllers for a render mesh.
+#[derive(Clone, Copy, Debug)]
+pub struct TileMeshAppearance {
+    pub mesh_index: usize,
+    pub alpha: Option<f32>,
+    pub self_illumination: Option<[f32; 3]>,
+}
+
+impl TileMeshAppearance {
+    fn controller_size(self) -> usize {
+        self.alpha
+            .map_or(0, |alpha| static_controller_size(&[alpha]))
+            + self
+                .self_illumination
+                .map_or(0, |rgb| static_controller_size(&rgb))
+    }
+}
+
 /// Encode local transforms and per-face materials alongside the existing tile node types.
 #[allow(clippy::too_many_arguments)]
 pub fn encode_animated_tile_hierarchy_with_mesh_properties(
@@ -688,6 +707,42 @@ pub fn encode_animated_tile_hierarchy_with_mesh_properties(
     references: &[TileReference<'_>],
     properties: TileMeshProperties<'_>,
 ) -> Result<ModelBytes> {
+    encode_animated_tile_hierarchy_with_mesh_appearance(
+        edition,
+        name,
+        meshes,
+        collision,
+        lights,
+        emitters,
+        hierarchy,
+        animations,
+        dangly,
+        skins,
+        lightsabers,
+        references,
+        properties,
+        &[],
+    )
+}
+
+/// Encode optional static render appearance together with pose, materials and animation.
+#[allow(clippy::too_many_arguments)]
+pub fn encode_animated_tile_hierarchy_with_mesh_appearance(
+    edition: Edition,
+    name: &str,
+    meshes: &[StaticTileMesh<'_>],
+    collision: Option<&AabbTileMesh<'_>>,
+    lights: &[StaticTileLight<'_>],
+    emitters: &[StaticTileEmitter<'_>],
+    hierarchy: TileHierarchy<'_>,
+    animations: &[TileHierarchyAnimation<'_>],
+    dangly: &[DanglyMesh<'_>],
+    skins: &[SkinMesh<'_>],
+    lightsabers: &[LightsaberMesh<'_>],
+    references: &[TileReference<'_>],
+    properties: TileMeshProperties<'_>,
+    appearance: &[TileMeshAppearance],
+) -> Result<ModelBytes> {
     let (mut model, mut names, layout) = encode_tile_hierarchy(
         edition,
         name,
@@ -701,6 +756,7 @@ pub fn encode_animated_tile_hierarchy_with_mesh_properties(
         lightsabers,
         references,
         properties,
+        appearance,
     )?;
     if !lightsabers.is_empty() {
         model.mdl[MDL_PREAMBLE + 80] = ModelClassification::Lightsaber as u8;
@@ -738,6 +794,7 @@ fn encode_tile_hierarchy<'a>(
     lightsabers: &[LightsaberMesh<'_>],
     references: &[TileReference<'a>],
     properties: TileMeshProperties<'_>,
+    appearance: &[TileMeshAppearance],
 ) -> Result<(ModelBytes, Vec<&'a str>, hierarchy::Layout)> {
     let render_count = meshes.len();
     let mut poses = vec![None; render_count + usize::from(collision.is_some())];
@@ -748,6 +805,24 @@ fn encode_tile_hierarchy<'a>(
             .ok_or_else(|| invalid("transform index outside render meshes"))?;
         if slot.replace(transform).is_some() {
             return Err(invalid("duplicate render mesh transform"));
+        }
+    }
+    let mut appearance_by_mesh = vec![None; poses.len()];
+    for &entry in appearance {
+        let slot = appearance_by_mesh
+            .get_mut(entry.mesh_index)
+            .filter(|_| entry.mesh_index < render_count)
+            .ok_or_else(|| invalid("appearance index outside render meshes"))?;
+        if !entry
+            .alpha
+            .iter()
+            .chain(entry.self_illumination.iter().flatten())
+            .all(|v| v.is_finite())
+        {
+            return Err(invalid("static render appearance must be finite"));
+        }
+        if slot.replace(entry).is_some() {
+            return Err(invalid("duplicate static render appearance"));
         }
     }
     let mut materials_by_mesh = vec![None; poses.len()];
@@ -926,7 +1001,8 @@ fn encode_tile_hierarchy<'a>(
             .checked_add(
                 mesh_block_size(mesh_size, mesh)
                     + extensions[index].size()
-                    + poses[index].map_or(0, TileMeshTransform::controller_size),
+                    + poses[index].map_or(0, TileMeshTransform::controller_size)
+                    + appearance_by_mesh[index].map_or(0, TileMeshAppearance::controller_size),
             )
             .ok_or_else(|| invalid("MDL size exceeds format limits"))?;
         let skin_bytes = if matches!(extensions[index], MeshExtension::Skin(_)) {
@@ -1016,12 +1092,19 @@ fn encode_tile_hierarchy<'a>(
             max[axis] = max[axis].max(mesh_max[axis]);
         }
         let mesh_end = child + mesh_block_size(mesh_size, input) + extension.size();
-        child = if let Some(pose) = poses[index] {
-            pose.write(out, child, (index + 1) as u16, mesh_end);
-            mesh_end + pose.controller_size()
-        } else {
-            mesh_end
-        };
+        let pose = poses[index];
+        let appearance = appearance_by_mesh[index];
+        hierarchy::write_render_controllers(
+            out,
+            child,
+            (index + 1) as u16,
+            mesh_end,
+            pose,
+            appearance,
+        );
+        child = mesh_end
+            + pose.map_or(0, TileMeshTransform::controller_size)
+            + appearance.map_or(0, TileMeshAppearance::controller_size);
     }
     for (i, light) in lights.iter().enumerate() {
         let index = mesh_count + i;
