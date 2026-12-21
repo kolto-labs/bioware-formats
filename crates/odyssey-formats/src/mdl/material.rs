@@ -1,5 +1,5 @@
 use std::collections::{HashMap, HashSet};
-use std::io::Result;
+use std::io::{Error, ErrorKind, Result};
 
 use super::{invalid, pc_model_geometry, resref, MDL_PREAMBLE};
 
@@ -113,11 +113,104 @@ pub fn set_pc_model_uv_animations(
         }
     }
 
+    for (offset, animation) in named_mesh_fields(
+        pc_model_geometry(mdl)?,
+        targets,
+        UV_ANIMATION_OFFSET..UV_ANIMATION_OFFSET + UV_ANIMATION_SIZE,
+        "UV animation",
+    )? {
+        let data = &mut mdl[offset..offset + UV_ANIMATION_SIZE];
+        data[..4].copy_from_slice(&u32::from(animation.enabled).to_le_bytes());
+        for (field, value) in data[4..].chunks_exact_mut(4).zip(animation.coefficients()) {
+            field.copy_from_slice(&value.to_le_bytes());
+        }
+    }
+    Ok(())
+}
+
+/// Bounds stored directly in a PC Odyssey model or mesh header.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ModelBounds {
+    pub min: [f32; 3],
+    pub max: [f32; 3],
+    pub radius: f32,
+}
+
+impl ModelBounds {
+    fn validate(self) -> Result<()> {
+        if !self.radius.is_finite()
+            || self.radius < 0.
+            || !self
+                .min
+                .into_iter()
+                .zip(self.max)
+                .all(|(min, max)| min.is_finite() && max.is_finite() && min <= max)
+        {
+            return Err(invalid(
+                "expected finite ordered bounds and a nonnegative radius",
+            ));
+        }
+        Ok(())
+    }
+
+    fn write(self, data: &mut [u8]) {
+        let values = self.min.into_iter().chain(self.max).chain([self.radius]);
+        for (field, value) in data.chunks_exact_mut(4).zip(values) {
+            field.copy_from_slice(&value.to_le_bytes());
+        }
+    }
+}
+
+/// Set explicitly supplied model and named local mesh bounds without rebuilding
+/// the geometry. Omitted bounds keep their original bytes. All targets and
+/// values are validated before the first write.
+pub fn set_pc_model_bounds(
+    mdl: &mut [u8],
+    model: Option<ModelBounds>,
+    meshes: &[(&str, ModelBounds)],
+) -> Result<()> {
+    const MODEL_BOUNDS: usize = MDL_PREAMBLE + 104;
+    const MESH_BOUNDS: usize = NODE_HEADER + 20;
+    const SIZE: usize = 28;
+
     let geometry = pc_model_geometry(mdl)?;
-    let names = word_at(geometry, 184);
-    let name_count = word_at(geometry, 188);
+    let mut targets = HashMap::with_capacity(meshes.len());
+    for &(name, bounds) in meshes {
+        bounds.validate()?;
+        if name.is_empty() || name.contains('\0') {
+            return Err(invalid("expected a mesh name"));
+        }
+        if targets.insert(name.to_ascii_lowercase(), bounds).is_some() {
+            return Err(invalid("duplicate mesh bounds target"));
+        }
+    }
+    let writes = named_mesh_fields(geometry, targets, MESH_BOUNDS..MESH_BOUNDS + SIZE, "bounds")?;
+    if let Some(bounds) = model {
+        bounds.validate()?;
+        bounds.write(&mut mdl[MODEL_BOUNDS..MODEL_BOUNDS + SIZE]);
+    }
+    for (offset, bounds) in writes {
+        bounds.write(&mut mdl[offset..offset + SIZE]);
+    }
+    Ok(())
+}
+
+fn named_mesh_fields<T: Copy>(
+    geometry: &[u8],
+    targets: HashMap<String, T>,
+    field: std::ops::Range<usize>,
+    operation: &str,
+) -> Result<Vec<(usize, T)>> {
+    if targets.is_empty() {
+        return Ok(Vec::new());
+    }
+    let header = geometry
+        .get(..MODEL_HEADER)
+        .ok_or_else(|| invalid("truncated model name table header"))?;
+    let names = word_at(header, 184);
+    let name_count = word_at(header, 188);
     let mut found = HashSet::new();
-    let mut writes = Vec::with_capacity(animations.len());
+    let mut writes = Vec::with_capacity(targets.len());
     visit_meshes(geometry, |offset, bytes| {
         let index = u16::from_le_bytes([bytes[4], bytes[5]]) as usize;
         let name_offset = (index < name_count)
@@ -133,29 +226,30 @@ pub fn set_pc_model_uv_animations(
             .and_then(|name| name.strip_suffix(&[0]))
             .ok_or_else(|| invalid("invalid mesh name"))?;
         let name = String::from_utf8_lossy(encoded).to_ascii_lowercase();
-        if let Some(animation) = targets.get(&name) {
+        if let Some(&value) = targets.get(&name) {
             if !found.insert(name) {
-                return Err(invalid("UV animation target matches more than one mesh"));
+                return Err(Error::new(
+                    ErrorKind::InvalidInput,
+                    format!("{operation} target matches more than one mesh"),
+                ));
             }
-            bytes
-                .get(UV_ANIMATION_OFFSET..UV_ANIMATION_OFFSET + UV_ANIMATION_SIZE)
-                .ok_or_else(|| invalid("truncated mesh UV animation fields"))?;
-            writes.push((MDL_PREAMBLE + offset + UV_ANIMATION_OFFSET, *animation));
+            bytes.get(field.clone()).ok_or_else(|| {
+                Error::new(
+                    ErrorKind::InvalidInput,
+                    format!("truncated mesh {operation} fields"),
+                )
+            })?;
+            writes.push((MDL_PREAMBLE + offset + field.start, value));
         }
         Ok(())
     })?;
-    if writes.len() != animations.len() {
-        return Err(invalid("UV animation target mesh not found"));
+    if writes.len() != targets.len() {
+        return Err(Error::new(
+            ErrorKind::InvalidInput,
+            format!("{operation} target mesh not found"),
+        ));
     }
-
-    for (offset, animation) in writes {
-        let data = &mut mdl[offset..offset + UV_ANIMATION_SIZE];
-        data[..4].copy_from_slice(&u32::from(animation.enabled).to_le_bytes());
-        for (field, value) in data[4..].chunks_exact_mut(4).zip(animation.coefficients()) {
-            field.copy_from_slice(&value.to_le_bytes());
-        }
-    }
-    Ok(())
+    Ok(writes)
 }
 
 fn matching_slots(geometry: &[u8], slot: MaterialSlot, from: &str) -> Result<Vec<(usize, usize)>> {
@@ -237,6 +331,57 @@ fn visit_meshes(geometry: &[u8], mut visit: impl FnMut(usize, &[u8]) -> Result<(
 mod tests {
     use super::*;
     use crate::mdl::{encode_static_mesh, Edition, Vertex};
+
+    #[test]
+    fn preserves_authored_bounds_independently_of_geometry() {
+        let vertices = [[0., 0., 0.], [1., 0., 0.], [0., 1., 0.]].map(|position| Vertex {
+            position,
+            normal: [0., 0., 1.],
+            uv: [position[0], position[1]],
+        });
+        let model = ModelBounds {
+            min: [-5., -5., -1.],
+            max: [5., 5., 10.],
+            radius: 40.,
+        };
+        let mesh = ModelBounds {
+            min: [0., 0., -0.125],
+            max: [1., 1., 0.25],
+            radius: 2.,
+        };
+        for edition in [Edition::K1, Edition::K2] {
+            let mut mdl = encode_static_mesh(edition, "room", "stone", &vertices, &[[0, 1, 2]])
+                .unwrap()
+                .mdl;
+            let mut expected = mdl.clone();
+            let geometry = &mdl[MDL_PREAMBLE..];
+            let root = word_at(geometry, 40);
+            let child = word_at(geometry, word_at(geometry, root + 44));
+            assert!(set_pc_model_bounds(&mut mdl, Some(model), &[("missing", mesh)]).is_err());
+            let bad = ModelBounds {
+                radius: f32::NAN,
+                ..model
+            };
+            assert!(set_pc_model_bounds(&mut mdl, Some(bad), &[("mesh", mesh)]).is_err());
+            assert_eq!(mdl, expected);
+            for (offset, values) in [
+                (116, [-5., -5., -1., 5., 5., 10., 40.]),
+                (
+                    MDL_PREAMBLE + child + 100,
+                    [0., 0., -0.125, 1., 1., 0.25, 2.],
+                ),
+            ] {
+                for (field, value) in expected[offset..offset + 28]
+                    .chunks_exact_mut(4)
+                    .zip(values)
+                {
+                    field.copy_from_slice(&f32::to_le_bytes(value));
+                }
+            }
+            set_pc_model_bounds(&mut mdl, Some(model), &[("MESH", mesh)]).unwrap();
+            assert_eq!(mdl, expected);
+        }
+    }
 
     #[test]
     fn changes_only_the_named_mesh_uv_animation() {
