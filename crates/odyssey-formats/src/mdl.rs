@@ -10,6 +10,10 @@ mod animation;
 
 pub use animation::{Animation, AnimationEvent, AnimationTrack, Keyframe};
 
+const K1_MODEL_LAYOUT: [u32; 2] = [4_273_776, 4_216_096];
+const K2_MODEL_LAYOUT: [u32; 2] = [4_285_200, 4_216_320];
+const MDL_PREAMBLE: usize = 12;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Edition {
     K1,
@@ -54,9 +58,52 @@ impl Default for TileSettings {
 
 impl TileSettings {
     fn write(self, header: &mut [u8]) {
-        header[83] = u8::from(self.affected_by_fog);
-        floats(header, 132, &[self.animation_scale]);
+        ModelHeaderEdit {
+            affected_by_fog: Some(self.affected_by_fog),
+            animation_scale: Some(self.animation_scale),
+        }
+        .write(header);
     }
+}
+
+/// Model header values to replace. Absent values keep their original bytes.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ModelHeaderEdit {
+    pub affected_by_fog: Option<bool>,
+    pub animation_scale: Option<f32>,
+}
+
+impl ModelHeaderEdit {
+    fn write(self, header: &mut [u8]) {
+        if let Some(affected_by_fog) = self.affected_by_fog {
+            header[83] = u8::from(affected_by_fog);
+        }
+        if let Some(animation_scale) = self.animation_scale {
+            floats(header, 132, &[animation_scale]);
+        }
+    }
+}
+
+/// Edit the selected fields of an existing PC Odyssey binary MDL in place.
+/// The model may contain any node kinds. Validation precedes all writes.
+pub fn edit_pc_model_header(mdl: &mut [u8], edit: ModelHeaderEdit) -> Result<()> {
+    if edit.animation_scale.is_some_and(|value| !value.is_finite()) {
+        return Err(invalid("model animation scale must be finite"));
+    }
+    let header = mdl
+        .get(..MDL_PREAMBLE + 136)
+        .ok_or_else(|| invalid("incomplete PC binary MDL model header"))?;
+    let word_at = |offset| u32::from_le_bytes(header[offset..offset + 4].try_into().unwrap());
+    let layout = [word_at(MDL_PREAMBLE), word_at(MDL_PREAMBLE + 4)];
+    if word_at(0) != 0
+        || word_at(4) as usize != mdl.len() - MDL_PREAMBLE
+        || !matches!(layout, K1_MODEL_LAYOUT | K2_MODEL_LAYOUT)
+        || header[MDL_PREAMBLE + 76] != 2
+    {
+        return Err(invalid("expected a complete PC Odyssey binary model"));
+    }
+    edit.write(&mut mdl[MDL_PREAMBLE..]);
+    Ok(())
 }
 
 impl ModelBytes {
@@ -261,8 +308,8 @@ fn encode_mesh(
     let child = root + 80 + 4;
     let mesh = child + 80;
     let (model_ptr, mesh_ptr, mesh_size) = match edition {
-        Edition::K1 => ([4273776, 4216096], [4216656, 4216672], 332),
-        Edition::K2 => ([4285200, 4216320], [4216880, 4216896], 340),
+        Edition::K1 => (K1_MODEL_LAYOUT, [4216656, 4216672], 332),
+        Edition::K2 => (K2_MODEL_LAYOUT, [4216880, 4216896], 340),
     };
     let faces = mesh + mesh_size;
     let index_pointer = faces + triangles.len() * 32;
