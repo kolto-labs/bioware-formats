@@ -62,8 +62,11 @@ binary 2DA writer also supports tables with zero rows, writing an empty data
 pool after the column labels and row count.
 
 `odyssey_formats::mdl` writes PC Odyssey MDL/MDX tile models from indexed
-textured geometry, with a separate UV layer for optional lightmaps. Use
-`encode_animated_mesh` to add named clips and timed events. Clips can key
+textured geometry, with a separate UV layer for optional lightmaps.
+`encode_static_tile` accepts named trimeshes directly below a dummy root.
+Each mesh keeps its own material and index array, and its vertices use the
+root's coordinate space. Use `encode_animated_mesh` to add named clips and
+timed events to a single mesh. Clips can key
 position, XYZW rotation, and scale on the root and its mesh child.
 
 `odyssey_formats::pth::PathGraph` reads and writes ordered navigation points and
