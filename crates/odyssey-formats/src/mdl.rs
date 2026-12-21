@@ -13,6 +13,7 @@ mod emitter;
 mod hierarchy;
 mod light;
 mod material;
+mod skin;
 mod supermodel;
 
 pub use animation::{
@@ -27,6 +28,7 @@ pub use emitter::{emitter_animation_columns, StaticEmitterController, StaticTile
 pub use hierarchy::{TileGroup, TileHierarchy, TileParent};
 pub use light::{StaticTileLight, TileFlare};
 pub use material::{replace_pc_model_material, MaterialSlot};
+pub use skin::{SkinInfluence, SkinMesh};
 
 const K1_MODEL_LAYOUT: [u32; 2] = [4_273_776, 4_216_096];
 const K2_MODEL_LAYOUT: [u32; 2] = [4_285_200, 4_216_320];
@@ -487,6 +489,7 @@ pub fn encode_static_tile_hierarchy(
         emitters,
         hierarchy,
         &[],
+        &[],
     )
     .map(|(model, _, _)| model)
 }
@@ -540,8 +543,36 @@ pub fn encode_animated_tile_hierarchy_with_dangly(
     animations: &[TileHierarchyAnimation<'_>],
     dangly: &[DanglyMesh<'_>],
 ) -> Result<ModelBytes> {
+    encode_animated_tile_hierarchy_with_skin(
+        edition,
+        name,
+        meshes,
+        collision,
+        lights,
+        emitters,
+        hierarchy,
+        animations,
+        dangly,
+        &[],
+    )
+}
+
+/// Encode PC Odyssey meshes, including skin weights and hierarchy-derived inverse bind poses.
+#[allow(clippy::too_many_arguments)]
+pub fn encode_animated_tile_hierarchy_with_skin(
+    edition: Edition,
+    name: &str,
+    meshes: &[StaticTileMesh<'_>],
+    collision: Option<&AabbTileMesh<'_>>,
+    lights: &[StaticTileLight<'_>],
+    emitters: &[StaticTileEmitter<'_>],
+    hierarchy: TileHierarchy<'_>,
+    animations: &[TileHierarchyAnimation<'_>],
+    dangly: &[DanglyMesh<'_>],
+    skins: &[SkinMesh<'_>],
+) -> Result<ModelBytes> {
     let (mut model, mut names, layout) = encode_tile_hierarchy(
-        edition, name, meshes, collision, lights, emitters, hierarchy, dangly,
+        edition, name, meshes, collision, lights, emitters, hierarchy, dangly, skins,
     )?;
     if collision.is_some() {
         names[1 + meshes.len()] = "";
@@ -572,8 +603,10 @@ fn encode_tile_hierarchy<'a>(
     emitters: &[StaticTileEmitter<'a>],
     hierarchy: TileHierarchy<'a>,
     dangly: &[DanglyMesh<'_>],
+    skins: &[SkinMesh<'_>],
 ) -> Result<(ModelBytes, Vec<&'a str>, hierarchy::Layout)> {
     let render_count = meshes.len();
+    let mut prepared = Vec::with_capacity(skins.len());
     let mut extensions = vec![MeshExtension::None; meshes.len()];
     for &deform in dangly {
         let mesh = meshes
@@ -662,6 +695,41 @@ fn encode_tile_hierarchy<'a>(
         .chain(hierarchy.groups.iter().map(|group| group.name))
         .collect();
     let layout = hierarchy::Layout::new(&ordered_names, hierarchy)?;
+    if !skins.is_empty() {
+        let order = layout.preorder();
+        for &skin in skins {
+            let slot = extensions
+                .get(skin.mesh_index)
+                .filter(|_| skin.mesh_index < render_count)
+                .ok_or_else(|| invalid("skin index outside render meshes"))?;
+            if !matches!(slot, MeshExtension::None) {
+                return Err(invalid(
+                    "skin and other mesh extensions cannot share a mesh",
+                ));
+            }
+            let vertices = meshes
+                .clone()
+                .nth(skin.mesh_index)
+                .ok_or_else(|| invalid("skin index outside render meshes"))?
+                .vertices
+                .len();
+            prepared.push(skin::PreparedSkin::new(
+                skin,
+                vertices,
+                &order,
+                &ordered_names,
+                &layout,
+            )?);
+        }
+        for (skin, prepared) in skins.iter().zip(&prepared) {
+            let slot = &mut extensions[skin.mesh_index];
+            if !matches!(slot, MeshExtension::None) {
+                return Err(invalid("duplicate skin mesh index"));
+            }
+            *slot = MeshExtension::Skin(prepared);
+        }
+    }
+
     let names_end = 196 + 4 * (node_count + 1);
     let root = names_end
         + ordered_names
@@ -677,8 +745,16 @@ fn encode_tile_hierarchy<'a>(
         mdl_size = mdl_size
             .checked_add(mesh_block_size(mesh_size, mesh) + extensions[index].size())
             .ok_or_else(|| invalid("MDL size exceeds format limits"))?;
+        let skin_bytes = if matches!(extensions[index], MeshExtension::Skin(_)) {
+            skin::MDX_BYTES
+        } else {
+            0
+        };
         mdx_size = mdx_size
-            .checked_add((mesh.vertices.len() + 1) * mesh_stride(mesh.lightmap, aabb.is_some()))
+            .checked_add(
+                (mesh.vertices.len() + 1)
+                    * (mesh_stride(mesh.lightmap, aabb.is_some()) + skin_bytes),
+            )
             .ok_or_else(|| invalid("MDX size exceeds format limits"))?;
     }
     for light in lights {
@@ -936,7 +1012,13 @@ fn encode_mesh_block(
         lightmap,
         ..
     } = *input;
-    let stride = mesh_stride(lightmap, collision.is_some());
+    let base_stride = mesh_stride(lightmap, collision.is_some());
+    let stride = base_stride
+        + if matches!(extension, MeshExtension::Skin(_)) {
+            skin::MDX_BYTES
+        } else {
+            0
+        };
     let mdx_start = mdx.len();
     let mut min = [f32::INFINITY; 3];
     let mut max = [f32::NEG_INFINITY; 3];
@@ -970,10 +1052,16 @@ fn encode_mesh_block(
                 mdx.extend(value.to_le_bytes());
             }
         }
+        if let MeshExtension::Skin(skin) = extension {
+            skin.append_mdx(mdx, index);
+        }
     }
     let guard = mdx.len();
     mdx.resize(guard + stride, 0);
     floats(mdx, guard, &[1e7; 3]); // guard vertex
+    if matches!(extension, MeshExtension::Skin(_)) {
+        floats(mdx, guard + base_stride, &[1.]);
+    }
     let center = center.map(|x| x / vertices.len() as f64);
     let mesh_end = mesh + mesh_size;
     let faces = mesh_end + extension.size();
@@ -1022,7 +1110,7 @@ fn encode_mesh_block(
     }
     word(header, header.len() - 8, mdx_start as u32);
     word(header, header.len() - 4, positions as u32);
-    extension.write(out, mesh_end, vertices);
+    extension.write(out, mesh_end, vertices, base_stride);
     word(out, index_pointer, indices as u32);
     word(out, index_count, (triangles.len() * 3) as u32);
     word(out, index_count + 4, 98); // counter used by the canonical tile writer

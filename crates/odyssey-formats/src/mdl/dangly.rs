@@ -1,4 +1,4 @@
-use super::{array, floats, word, AabbTileMesh, Vertex};
+use super::{array, floats, skin::PreparedSkin, word, AabbTileMesh, Vertex};
 
 /// Deformation data for one render mesh in `encode_animated_tile_hierarchy_with_dangly`.
 #[derive(Clone, Copy, Debug)]
@@ -16,6 +16,7 @@ pub(super) enum MeshExtension<'a> {
     None,
     Aabb(&'a AabbTileMesh<'a>),
     Dangly(DanglyMesh<'a>),
+    Skin(&'a PreparedSkin),
 }
 
 impl MeshExtension<'_> {
@@ -24,6 +25,7 @@ impl MeshExtension<'_> {
             Self::None => 0x21,
             Self::Aabb(_) => 0x221,
             Self::Dangly(_) => 0x121,
+            Self::Skin(_) => 0x61,
         }
     }
 
@@ -32,13 +34,21 @@ impl MeshExtension<'_> {
             Self::None => 0,
             Self::Aabb(aabb) => aabb.section_size(),
             Self::Dangly(mesh) => 28 + 16 * mesh.constraints.len(),
+            Self::Skin(skin) => skin.size(),
         }
     }
 
-    pub(super) fn write(self, out: &mut [u8], start: usize, vertices: &[Vertex]) {
+    pub(super) fn write(
+        self,
+        out: &mut [u8],
+        start: usize,
+        vertices: &[Vertex],
+        mdx_stride: usize,
+    ) {
         match self {
             Self::None => {}
             Self::Aabb(aabb) => aabb.write(out, start),
+            Self::Skin(skin) => skin.write(out, start, mdx_stride),
             Self::Dangly(mesh) => {
                 let constraints = start + 28;
                 let rest = constraints + 4 * mesh.constraints.len();
@@ -131,7 +141,7 @@ mod tests {
             constraints: &[32., 32.],
         });
         let mut bytes = vec![0; extension.size()];
-        extension.write(&mut bytes, 0, &[vertex, seam]);
+        extension.write(&mut bytes, 0, &[vertex, seam], 32);
         assert_eq!(extension.flags(), 0x121);
         assert_eq!(&bytes[..12], &[28, 0, 0, 0, 2, 0, 0, 0, 2, 0, 0, 0]);
         assert_eq!(&bytes[24..28], &36u32.to_le_bytes());
