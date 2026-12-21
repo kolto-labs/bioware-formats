@@ -173,7 +173,9 @@ sections. It is also available as `odyssey_formats::gff::GffDocument` and
 through the `kotor-formats` compatibility crate. Rebuilding is the default for both document writers. Choose source preservation
 explicitly when layout and untouched bytes matter.
 
-**LYT and VIS preserve scene data with canonical ASCII output.** LYT stores rooms, tracks, obstacles, and door hooks in file order. Door hooks retain the reserved column, XYZ position, and four orientation components in file order. VIS stores outgoing visibility per observer, including zero-count records, and writes lowercase room names in lexical order. Both readers enforce declared row counts. Both writers use CRLF line endings.
+**LYT and VIS preserve scene data with canonical ASCII output.** LYT stores rooms, tracks, obstacles, and door hooks in file order. Door hooks retain the reserved column, XYZ position, and four orientation components in file order. VIS stores outgoing visibility per observer, including zero-count records, and writes lowercase room names in lexical order. Both `parse` methods enforce declared row counts, and both writers use CRLF line endings.
+
+Use `LytFile::parse_compatible` for retail inspection when a valid layout ends at `donelayout` and has text after it. It returns the first ignored non-comment line. Use `VisFile::parse_compatible` when a retail observer count disagrees with its indented target rows or an unindented observer omits its count. It keeps the indented targets and reports each recovered count by source line. Both methods leave the input bytes intact. Writing still emits canonical output, so keep the original bytes for exact re-export.
 
 **Binary string fields use a lossless encoding.** Bytes decode through a total, reversible
 Latin-1 mapping, so `encode(decode(x)) == x` holds for all 256 values. Real
