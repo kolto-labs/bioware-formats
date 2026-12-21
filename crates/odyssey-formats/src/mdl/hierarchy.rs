@@ -2,6 +2,7 @@
 
 use super::{
     array, floats, invalid, short, static_controller_size, word, write_static_controllers,
+    TileMeshAppearance,
 };
 use std::{collections::HashMap, io::Result};
 
@@ -44,23 +45,38 @@ impl TileMeshTransform {
                 .scale
                 .map_or(0, |value| static_controller_size(&[value]))
     }
+}
 
-    pub(super) fn write(self, out: &mut [u8], at: usize, id: u16, controllers: usize) {
-        write_transform_header(out, at, id, &self.position, &self.orientation);
-        let scale = self.scale.as_slice();
-        write_static_controllers(
-            out,
-            at,
-            controllers,
-            2 + scale.len(),
-            [
-                (8, self.position.as_slice()),
-                (20, self.orientation.as_slice()),
-            ]
-            .into_iter()
-            .chain(self.scale.iter().map(|_| (36, scale))),
-        );
+pub(super) fn write_render_controllers(
+    out: &mut [u8],
+    node: usize,
+    id: u16,
+    offset: usize,
+    pose: Option<TileMeshTransform>,
+    appearance: Option<TileMeshAppearance>,
+) {
+    if let Some(pose) = pose {
+        write_transform_header(out, node, id, &pose.position, &pose.orientation);
     }
+    let alpha = appearance.and_then(|entry| entry.alpha);
+    let scale = pose.and_then(|pose| pose.scale);
+    let self_illumination = appearance.and_then(|entry| entry.self_illumination);
+    let rows = pose
+        .iter()
+        .flat_map(|pose| {
+            [
+                (8, pose.position.as_slice()),
+                (20, pose.orientation.as_slice()),
+            ]
+        })
+        .chain(alpha.iter().map(|value| (132, std::slice::from_ref(value))))
+        .chain(scale.iter().map(|value| (36, std::slice::from_ref(value))))
+        .chain(self_illumination.iter().map(|rgb| (100, rgb.as_slice())));
+    let count = 2 * usize::from(pose.is_some())
+        + usize::from(alpha.is_some())
+        + usize::from(scale.is_some())
+        + usize::from(self_illumination.is_some());
+    write_static_controllers(out, node, offset, count, rows);
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -525,5 +541,116 @@ mod tests {
             },
         )
         .is_err());
+    }
+}
+
+#[cfg(test)]
+mod appearance_tests {
+    use crate::mdl::{
+        encode_animated_tile_hierarchy_with_mesh_appearance, Edition, StaticTileMesh,
+        TileHierarchy, TileMeshAppearance, TileMeshProperties, TileMeshTransform, Vertex,
+    };
+
+    fn u32_at(data: &[u8], offset: usize) -> u32 {
+        u32::from_le_bytes(data[offset..offset + 4].try_into().unwrap())
+    }
+
+    fn u16_at(data: &[u8], offset: usize) -> u16 {
+        u16::from_le_bytes(data[offset..offset + 2].try_into().unwrap())
+    }
+
+    #[test]
+    fn static_render_appearance_writes_time_zero_rows_in_both_editions() {
+        let vertices = [[0., 0., 0.], [1., 0., 0.], [0., 1., 0.]].map(|position| Vertex {
+            position,
+            normal: [0., 0., 1.],
+            uv: [position[0], position[1]],
+        });
+        let mesh = StaticTileMesh {
+            node_name: "panel",
+            texture: "stone",
+            vertices: &vertices,
+            triangles: &[[0, 1, 2]],
+            lightmap: None,
+        };
+        let properties = TileMeshProperties {
+            transforms: &[TileMeshTransform {
+                mesh_index: 0,
+                position: [2., 3., 4.],
+                orientation: [0., 0., 0., 1.],
+                scale: Some(2.),
+            }],
+            ..TileMeshProperties::default()
+        };
+        let appearance = TileMeshAppearance {
+            mesh_index: 0,
+            alpha: Some(0.625),
+            self_illumination: Some([0.25, 0.5, 0.75]),
+        };
+        for edition in [Edition::K1, Edition::K2] {
+            let encode = |appearance: &[TileMeshAppearance]| {
+                encode_animated_tile_hierarchy_with_mesh_appearance(
+                    edition,
+                    "room",
+                    &[mesh],
+                    None,
+                    &[],
+                    &[],
+                    TileHierarchy::default(),
+                    &[],
+                    &[],
+                    &[],
+                    &[],
+                    &[],
+                    properties,
+                    appearance,
+                )
+            };
+            let pair = encode(&[appearance]).unwrap();
+            let original = encode(&[]).unwrap();
+            assert_eq!(pair.mdx, original.mdx);
+            let geometry = &pair.mdl[12..];
+            let root = u32_at(geometry, 40) as usize;
+            let children = u32_at(geometry, root + 44) as usize;
+            let node = u32_at(geometry, children) as usize;
+            let controllers = u32_at(geometry, node + 56) as usize;
+            let data = u32_at(geometry, node + 68) as usize;
+            assert_eq!(u32_at(geometry, node + 60), 5);
+            for (index, (kind, values)) in [
+                (8, &[2., 3., 4.][..]),
+                (20, &[0., 0., 0., 1.][..]),
+                (132, &[0.625][..]),
+                (36, &[2.][..]),
+                (100, &[0.25, 0.5, 0.75][..]),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let row = controllers + 16 * index;
+                assert_eq!(u32_at(geometry, row), kind);
+                assert_eq!(u16_at(geometry, row + 4), u16::MAX);
+                assert_eq!(u16_at(geometry, row + 6), 1);
+                assert_eq!(
+                    u32_at(geometry, data + 4 * usize::from(u16_at(geometry, row + 8))),
+                    0
+                );
+                assert_eq!(usize::from(geometry[row + 12]), values.len());
+                let start = data + 4 * usize::from(u16_at(geometry, row + 10));
+                for (column, value) in values.iter().enumerate() {
+                    assert_eq!(f32::from_bits(u32_at(geometry, start + 4 * column)), *value);
+                }
+            }
+            assert!(encode(&[appearance, appearance]).is_err());
+            assert!(encode(&[TileMeshAppearance {
+                mesh_index: 1,
+                ..appearance
+            }])
+            .is_err());
+            assert!(encode(&[TileMeshAppearance {
+                alpha: Some(f32::NAN),
+                ..appearance
+            }])
+            .is_err());
+        }
     }
 }
