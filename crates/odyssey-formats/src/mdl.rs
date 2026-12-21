@@ -7,8 +7,10 @@ use std::collections::HashMap;
 use std::io::{Error, ErrorKind, Result};
 
 mod animation;
+mod material;
 
 pub use animation::{Animation, AnimationEvent, AnimationTrack, Keyframe};
+pub use material::{replace_pc_model_material, MaterialSlot};
 
 const K1_MODEL_LAYOUT: [u32; 2] = [4_273_776, 4_216_096];
 const K2_MODEL_LAYOUT: [u32; 2] = [4_285_200, 4_216_320];
@@ -90,6 +92,12 @@ pub fn edit_pc_model_header(mdl: &mut [u8], edit: ModelHeaderEdit) -> Result<()>
     if edit.animation_scale.is_some_and(|value| !value.is_finite()) {
         return Err(invalid("model animation scale must be finite"));
     }
+    pc_model_geometry(mdl)?;
+    edit.write(&mut mdl[MDL_PREAMBLE..]);
+    Ok(())
+}
+
+fn pc_model_geometry(mdl: &[u8]) -> Result<&[u8]> {
     let header = mdl
         .get(..MDL_PREAMBLE + 136)
         .ok_or_else(|| invalid("incomplete PC binary MDL model header"))?;
@@ -102,8 +110,7 @@ pub fn edit_pc_model_header(mdl: &mut [u8], edit: ModelHeaderEdit) -> Result<()>
     {
         return Err(invalid("expected a complete PC Odyssey binary model"));
     }
-    edit.write(&mut mdl[MDL_PREAMBLE..]);
-    Ok(())
+    Ok(&mdl[MDL_PREAMBLE..])
 }
 
 impl ModelBytes {
