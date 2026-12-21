@@ -298,6 +298,50 @@ impl ErfFile {
         Ok(())
     }
 
+    /// Insert a resource with its exact native directory name.
+    ///
+    /// This supports names found in retail capsules, including embedded
+    /// spaces. Use `ArchiveDirectory` to inspect the serialized identity.
+    pub fn upsert_exact_resource(&mut self, resource: Resource) -> Result<()> {
+        if !self.loaded {
+            return Err(PatchError::erf(
+                2,
+                "Unable to add resource to file, no ERF file is open!",
+            ));
+        }
+        let name = &resource.resref;
+        if name.is_empty()
+            || name.len() > 16
+            || name.starts_with(' ')
+            || name.ends_with([' ', '.'])
+            || !name
+                .bytes()
+                .all(|b| (b' '..=b'~').contains(&b) && !b"<>:\"/\\|?*".contains(&b))
+        {
+            return Err(PatchError::erf(
+                2,
+                format!("Invalid exact resource name: {name:?}"),
+            ));
+        }
+        self.store_resource(resource);
+        self.dirty = true;
+        Ok(())
+    }
+
+    /// Replace only the payload of a stored member, preserving its directory entry.
+    ///
+    /// Returns false if the exact name and type are absent. Name matching is
+    /// ASCII case-insensitive, as in other archive lookups.
+    pub fn replace_resource_data(&mut self, name: &str, res_type: u16, data: &[u8]) -> bool {
+        let Some(index) = self.position_of(name, res_type) else {
+            return false;
+        };
+        self.resources[index].data.clear();
+        self.resources[index].data.extend_from_slice(data);
+        self.dirty = true;
+        true
+    }
+
     fn store_resource(&mut self, resource: Resource) {
         match self.position_of(&resource.resref, resource.res_type) {
             Some(index) => self.resources[index] = resource,
@@ -340,8 +384,21 @@ impl ErfFile {
         Self::parse(&bytes, path)
     }
 
-    /// Parse archive bytes.
+    /// Parse archive bytes using the patcher's legacy name normalization.
     pub fn parse(bytes: &[u8], path: &str) -> Result<Self> {
+        Self::parse_with_names(bytes, path, |name| text::string_to_resref(&name))
+    }
+
+    /// Parse an existing archive without normalizing its stored resource names.
+    pub fn parse_preserving_names(bytes: &[u8], path: &str) -> Result<Self> {
+        Self::parse_with_names(bytes, path, |name| name)
+    }
+
+    fn parse_with_names(
+        bytes: &[u8],
+        path: &str,
+        resource_name: impl Fn(String) -> String,
+    ) -> Result<Self> {
         if bytes.len() < 8 {
             return Err(PatchError::erf(
                 6,
@@ -370,7 +427,7 @@ impl ErfFile {
             let directory = ArchiveDirectory::parse(bytes, path)?;
             for entry in directory.entries() {
                 archive.resources.push(Resource {
-                    resref: text::string_to_resref(&latin1::decode_nul_terminated(entry.resref)),
+                    resref: resource_name(latin1::decode_nul_terminated(entry.resref)),
                     res_type: entry.res_type,
                     reserved_erf: entry.reserved_erf,
                     reserved_rim: entry.reserved_rim,
@@ -385,7 +442,7 @@ impl ErfFile {
                 .resources
                 .into_iter()
                 .map(|entry| Resource {
-                    resref: text::string_to_resref(&entry.resref),
+                    resref: resource_name(entry.resref.into_owned()),
                     res_type: entry.res_type,
                     reserved_erf: entry.reserved,
                     reserved_rim: 0,
@@ -854,6 +911,61 @@ mod tests {
                 assert_eq!(payload, resource.data);
                 assert_eq!(payload.as_ptr(), bytes[entry.offset as usize..].as_ptr());
             }
+        }
+    }
+
+    #[test]
+    fn exact_capsule_names_with_spaces_keep_distinct_directory_identities() {
+        let resource = |name: &str, data: u8| Resource {
+            resref: name.to_owned(),
+            res_type: extension_to_res_type("tpc"),
+            reserved_erf: 0,
+            reserved_rim: 0,
+            data: vec![data],
+        };
+
+        for kind in [ArchiveKind::Erf, ArchiveKind::Rim] {
+            let mut archive = ErfFile::create("original", kind);
+            archive
+                .upsert_exact_resource(resource("tech01 copy", 1))
+                .unwrap();
+            archive.upsert_resource(resource("tech01copy", 2)).unwrap();
+            archive
+                .upsert_exact_resource(resource("TECH01 COPY", 3))
+                .unwrap();
+            assert!(archive
+                .upsert_exact_resource(resource("../foreign", 4))
+                .is_err());
+
+            let bytes = archive.to_bytes().unwrap();
+            let directory = ArchiveDirectory::parse(&bytes, "original").unwrap();
+            let entries: Vec<_> = directory
+                .entries()
+                .map(|entry| {
+                    (
+                        latin1::decode_nul_terminated(entry.resref),
+                        directory.payload(entry).unwrap()[0],
+                    )
+                })
+                .collect();
+            assert_eq!(
+                entries,
+                [("TECH01 COPY".into(), 3), ("tech01copy".into(), 2)]
+            );
+
+            let tpc = extension_to_res_type("tpc");
+            let legacy = ErfFile::parse(&bytes, "original").unwrap();
+            assert!(legacy.resource_data("tech01 copy", tpc).is_err());
+
+            let mut archive = ErfFile::parse_preserving_names(&bytes, "original").unwrap();
+            assert_eq!(archive.resource_data("tech01 copy", tpc).unwrap(), &[3]);
+            assert_eq!(archive.resource_data("tech01copy", tpc).unwrap(), &[2]);
+            assert!(archive.replace_resource_data("tech01 copy", tpc, &[4]));
+            assert!(!archive.replace_resource_data("missing", tpc, &[5]));
+            let bytes = archive.to_bytes().unwrap();
+            let reread = ErfFile::parse_preserving_names(&bytes, "original").unwrap();
+            assert_eq!(reread.resource_data("tech01 copy", tpc).unwrap(), &[4]);
+            assert_eq!(reread.resource_data("tech01copy", tpc).unwrap(), &[2]);
         }
     }
 

@@ -36,6 +36,13 @@ mod scene_text {
         data: &'a [u8],
         format: &str,
     ) -> Result<impl Iterator<Item = (usize, &'a str)>> {
+        Ok(raw_lines(data, format)?.map(|(index, raw)| (index, raw.trim())))
+    }
+
+    pub(super) fn raw_lines<'a>(
+        data: &'a [u8],
+        format: &str,
+    ) -> Result<impl Iterator<Item = (usize, &'a str)>> {
         if let Some(i) = data
             .iter()
             .position(|b| !b.is_ascii() || (b.is_ascii_control() && !b.is_ascii_whitespace()))
@@ -49,7 +56,7 @@ mod scene_text {
             .enumerate()
             .filter_map(|(index, raw)| {
                 let line = raw.trim();
-                (!line.is_empty() && !line.starts_with('#')).then_some((index + 1, line))
+                (!line.is_empty() && !line.starts_with('#')).then_some((index + 1, raw))
             }))
     }
 

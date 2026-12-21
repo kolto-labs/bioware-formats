@@ -4,6 +4,8 @@
 
 use std::{borrow::Cow, fmt, ops::Range};
 
+use crate::wire::{dword, overlaps, word};
+
 const HEADER: usize = 24;
 const ARCHIVE_WIDTH: usize = 12;
 const RESOURCE_WIDTH: usize = 14;
@@ -181,10 +183,6 @@ impl<'a> KeyFile<'a> {
     }
 }
 
-fn overlaps(first: &Range<usize>, second: &Range<usize>) -> bool {
-    !first.is_empty() && !second.is_empty() && first.start < second.end && second.start < first.end
-}
-
 fn table(offset: u32, count: u32, width: usize, size: usize) -> Result<Range<usize>, Error> {
     let start = offset as usize;
     if count == 0 {
@@ -196,20 +194,4 @@ fn table(offset: u32, count: u32, width: usize, size: usize) -> Result<Range<usi
         .filter(|end| start >= HEADER && *end <= size)
         .ok_or(Error::Directory)?;
     Ok(start..end)
-}
-
-fn word(bytes: &[u8], offset: usize) -> u16 {
-    u16::from_le_bytes(
-        bytes[offset..offset + 2]
-            .try_into()
-            .expect("fixed record field"),
-    )
-}
-
-fn dword(bytes: &[u8], offset: usize) -> u32 {
-    u32::from_le_bytes(
-        bytes[offset..offset + 4]
-            .try_into()
-            .expect("fixed record field"),
-    )
 }

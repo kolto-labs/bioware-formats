@@ -19,8 +19,8 @@ the original Rust import paths and also provides the patcher INI API.
 | [`odyssey-formats`](crates/odyssey-formats) | KotOR I and II resource codecs, including RIM, 2DA, SSF, LIP, LYT, VIS, TPC, area WOK, and Odyssey audio containers. Reuses the shared Aurora codecs. | `aurora-formats` |
 | [`kotor-formats`](crates/kotor-formats) | Compatibility re-exports and the patcher INI API | `odyssey-formats` |
 | [`kotor-diff`](crates/kotor-diff) | Compares two files and says what changed | `kotor-formats` |
-| [`infinity-formats`](crates/infinity-formats) | Infinity Engine TLK V1 and plaintext 2DA V1.0 | none |
-| [`eclipse-formats`](crates/eclipse-formats) | Uncompressed Dragon Age: Origins PC ERF V2.0 and GFF V4.0 template inspection and inline root scalar editing | none |
+| [`infinity-formats`](crates/infinity-formats) | Infinity Engine KEY and uncompressed BIFF V1, TLK V1, and plaintext 2DA V1.0 | none |
+| [`eclipse-formats`](crates/eclipse-formats) | Uncompressed Dragon Age: Origins PC ERF V2.0 and GFF V4.0 template inspection and inline scalar editing | none |
 
 They are split so a consumer takes only what it needs. A script compiler can
 take the instruction set alone, or `kotor-ncs` when it also needs to read
@@ -39,8 +39,16 @@ the legacy crate in consumers that still use its INI editor.
 
 Infinity and Eclipse each keep their own versioned layouts. The Infinity
 TLK V1 writer packs string data while retaining each entry’s text bytes.
-Eclipse GFF V4.0 exposes struct templates and edits existing inline root
-scalars on PC, Xbox 360, and PS3. It retains all other bytes when editing.
+Use `infinity_formats::key` to select a BIF and `infinity_formats::biff` to
+resolve its resource locator. The BIFF reader handles ordinary files and
+fixed tilesets. It exposes the tile payload, tile count, and byte stride stored in the BIFF,
+so a standalone TIS header can be assembled separately if needed.
+Eclipse GFF V4.0 exposes struct templates and edits existing inline scalars
+on PC, Xbox 360, and PS3. Use `StructStep::Field` or
+`StructStep::ListElement` with `scalar_at` and `set_scalar_at` to reach fields
+inside typed structs or homogeneous struct lists. A referenced struct is
+edited in place, so other references to it see the new value. Root scalar
+methods keep their existing behavior. Edits retain all other bytes.
 The ERF V2.0 codec retains UTF-16 names, resource order, and payloads while
 packing the ERF V2.0 directory and resources. Their writers preserve logical
 content and metadata. Original gaps, offsets, and padding may change.
@@ -53,8 +61,31 @@ and rejects unsafe paths, duplicate identities and format overflows. The
 binary 2DA writer also supports tables with zero rows, writing an empty data
 pool after the column labels and row count.
 
-`odyssey_formats::mdl` writes static PC Odyssey MDL/MDX models from indexed
+`odyssey_formats::mdl` writes PC Odyssey MDL/MDX tile models from indexed
 textured geometry, with a separate UV layer for optional lightmaps.
+`encode_static_tile` accepts named trimeshes directly below a dummy root.
+Each mesh keeps its own material and index array, and its vertices use the
+root's coordinate space. Use `encode_static_tile_with_aabb` when a static tile
+also needs a collision mesh. Supply a surface ID for each face and an explicit
+tree whose first entry is the root. Each face must appear in exactly one leaf.
+This writes the model's AABB node. Area walkmesh files use the separate
+`odyssey_formats::walkmesh` API.
+
+Use `encode_static_tile_with_lights` for a static tile with lights directly
+under its root. A light can supply position, optional static color and
+intensity controllers, and flare textures with their sizes, positions, and
+color shifts. Render meshes, an optional AABB mesh, and lights are written in
+that order. A light-only model has an empty MDX.
+
+Use `encode_static_tile_with_emitters` to add root-relative particle emitters.
+Supply time-zero controller rows and the native flags. The emitter's depth
+texture name and depth-texture flag are separate fields. An emitter-only tile
+has an empty MDX, and the reserved header byte can be carried through when
+rebuilding existing data.
+
+Use `encode_animated_mesh` to add named clips and
+timed events to a single mesh. Clips can key
+position, XYZW rotation, and scale on the root and its mesh child.
 
 `odyssey_formats::pth::PathGraph` reads and writes ordered navigation points and
 directed edges for both KotOR editions. The writer creates contiguous connection
@@ -107,6 +138,30 @@ embedded TXI text. Callers provide the encoded pixels for each level.
 `Texture::decode_mip` decodes BC1 and BC3 levels to RGBA pixels. The API also
 works through `kotor_formats::tpc`.
 
+Use `Cubemap::parse` and `Cubemap::to_bytes` for native BC1 or BC3 cubemaps.
+Each of the six faces has its own mip chain. Face indices follow the order
+stored in the TPC. `decode_face_mip(face, level)` decodes one face level to
+RGBA in its stored orientation. If you are displaying the faces in an
+engine or exporting them to another format, apply that format's face
+orientation at that boundary. The TPC writer keeps the native order, alpha
+test, reserved header bytes and embedded TXI.
+
+Use `Flipbook::parse` and `Flipbook::to_bytes` for compressed BC1 and BC3
+animations with a `proceduretype cycle` TXI. `grid()` reads the frame columns,
+rows and playback rate. The file stores a complete mip chain for each
+frame even though the header mip count is one. `decode_frame_mip` decodes
+one stored frame and mip without rearranging its rows. The writer preserves
+native frame order, the alpha test, reserved bytes and the original TXI. Some retail KotOR II
+textures use `fp` where the cycle TXI expects `fps`. Read those with
+`Flipbook::parse_compatible` to recover the frame rate while keeping the
+original spelling. `grid().uses_legacy_rate` identifies that recovery.
+
+For authored pixels, `aurora_formats::block_compression::BlockCompression`
+encodes and decodes row-major RGBA at a single level. Supply the encoded
+levels to the TPC or DDS writer. BC1 encodes binary alpha using a threshold
+of 128. BC3 fits an interpolated alpha palette. Both encoders are lossy and
+repeat the last texel into partial blocks along the image edges.
+
 Use `odyssey_formats::dds` to interchange single-layer BC1 or BC3 levels with
 tools that read legacy DXT1 or DXT5 DDS. It copies the compressed blocks in
 mip order. TXI and the TPC alpha-test value stay with the source texture.
@@ -133,7 +188,9 @@ Sample decoding and encoding belong to the media codec used by the caller.
 | --- | --- | --- |
 | Aurora and Odyssey GFF V3.2 | `GffDocument::to_bytes_with(GffWriteMode::Preserve)` keeps section offsets, field order, repeated labels, padding and trailing bytes. It supports same-type, same-width edits and rejects writes that conflict at a shared offset. | `GffDocument::to_bytes` rebuilds section tables and allows structural edits. `GffFile::to_bytes` continues to rebuild the tree. The legacy parser keeps the first occurrence of repeated labels. |
 | Infinity plaintext 2DA V1.0 | `TwoDaDocument::to_bytes_preserving_layout` retains spacing, line endings, comment lines and surplus cells. It accepts variable-length cell edits and fills missing cells with the default token as needed. | `TwoDa::to_bytes` and `TwoDaDocument::to_bytes` emit normalized whitespace and line endings and omit comments. |
-| Eclipse GFF V4.0 | The inline root scalar editor changes only the selected value's bytes. | No general tree writer yet. |
+| Odyssey LYT | `LytDocument::to_bytes_preserving_source` replaces only edited XYZ coordinate tokens. It keeps original section order, labels, spacing, line endings, comments and trailing text. | `LytDocument::to_bytes` and `LytFile::to_bytes` write canonical ASCII. Use `LytFile` for section or topology changes. |
+| Infinity BIFF V1 | `BiffFile::replace_resource` replaces a same-size payload in place and preserves the directory and all other bytes. | No archive repacker. |
+| Eclipse GFF V4.0 | The inline scalar editor changes only the selected value's bytes, including in typed structs and struct lists. | No general tree writer yet. |
 | Eclipse ERF V2.0 | Resource names, order and payloads are retained. | The writer repacks the directory and payloads, so offsets and padding can change. |
 
 The GFF source-backed reader checks that references stay within their declared
@@ -141,7 +198,13 @@ sections. It is also available as `odyssey_formats::gff::GffDocument` and
 through the `kotor-formats` compatibility crate. Rebuilding is the default for both document writers. Choose source preservation
 explicitly when layout and untouched bytes matter.
 
-**LYT and VIS preserve scene data with canonical ASCII output.** LYT stores rooms, tracks, obstacles, and door hooks in file order. Door hooks retain the reserved column, XYZ position, and four orientation components in file order. VIS stores outgoing visibility per observer, including zero-count records, and writes lowercase room names in lexical order. Both readers enforce declared row counts. Both writers use CRLF line endings.
+**LYT and VIS preserve scene data with canonical ASCII output.** LYT stores rooms, tracks, obstacles, and door hooks in file order. Door hooks retain the reserved column, XYZ position, and four orientation components in file order. VIS stores outgoing visibility per observer, including zero-count records, and writes lowercase room names in lexical order. Both `parse` methods enforce declared row counts, and both writers use CRLF line endings.
+
+Use `LytFile::parse_compatible` for retail inspection when a valid layout ends at `donelayout` and has text after it. It returns the first ignored non-comment line. Use `VisFile::parse_compatible` when a retail observer count disagrees with its indented target rows or an unindented observer omits its count. It keeps the indented targets and reports each recovered count by source line. Both methods leave the input bytes intact. The ordinary writers emit canonical output. Use `LytDocument::parse` or
+`parse_compatible`, then `set_position` and `to_bytes_preserving_source`,
+when only a room, track, obstacle or door hook position should change. The
+document preserves the exact input when you make no edits. Updating a room
+position in LYT doesn't relocate its separate WOK or other resources.
 
 **Binary string fields use a lossless encoding.** Bytes decode through a total, reversible
 Latin-1 mapping, so `encode(decode(x)) == x` holds for all 256 values. Real
