@@ -1,4 +1,4 @@
-//! Author a PC Odyssey tile model with one renderable triangle mesh.
+//! Author PC Odyssey tile models with renderable triangle meshes.
 //! Each vertex has one unit normal and one texture coordinate. Split vertices
 //! at UV seams or hard edges. Static room meshes can carry a lightmap and
 //! separate per-vertex lightmap coordinates.
@@ -232,6 +232,16 @@ pub fn encode_animated_mesh(
     Ok(model)
 }
 
+/// A named trimesh directly below the tile's root node.
+#[derive(Clone, Copy, Debug)]
+pub struct StaticTileMesh<'a> {
+    pub node_name: &'a str,
+    pub texture: &'a str,
+    pub vertices: &'a [Vertex],
+    pub triangles: &'a [[u16; 3]],
+    pub lightmap: Option<Lightmap<'a>>,
+}
+
 fn encode_mesh(
     edition: Edition,
     name: &str,
@@ -240,8 +250,164 @@ fn encode_mesh(
     triangles: &[[u16; 3]],
     lightmap: Option<Lightmap<'_>>,
 ) -> Result<ModelBytes> {
-    if !resref(name) || !resref(texture) || texture.eq_ignore_ascii_case("null") {
-        return Err(invalid("expected valid model and diffuse texture resrefs"));
+    let node_name = if name.eq_ignore_ascii_case("mesh") {
+        "geometry"
+    } else {
+        "mesh"
+    };
+    encode_static_tile(
+        edition,
+        name,
+        &[StaticTileMesh {
+            node_name,
+            texture,
+            vertices,
+            triangles,
+            lightmap,
+        }],
+    )
+}
+
+/// Encode a tile with a dummy root and one or more direct trimesh children.
+/// Each child keeps its name, material, and local vertex and index arrays.
+/// Supply vertices in the root's coordinate space.
+pub fn encode_static_tile(
+    edition: Edition,
+    name: &str,
+    meshes: &[StaticTileMesh<'_>],
+) -> Result<ModelBytes> {
+    if !resref(name) || meshes.is_empty() || meshes.len() > u16::MAX as usize {
+        return Err(invalid(
+            "expected a valid tile name and one or more mesh nodes",
+        ));
+    }
+    let mut names = std::collections::HashSet::from([name.to_ascii_lowercase()]);
+    let (model_ptr, mesh_ptr, mesh_size) = match edition {
+        Edition::K1 => (K1_MODEL_LAYOUT, [4216656, 4216672], 332),
+        Edition::K2 => (K2_MODEL_LAYOUT, [4216880, 4216896], 340),
+    };
+    for mesh in meshes {
+        if !resref(mesh.node_name) || !names.insert(mesh.node_name.to_ascii_lowercase()) {
+            return Err(invalid("tile node names must be valid and distinct"));
+        }
+        validate_mesh(mesh)?;
+    }
+    let names_end = 196 + 4 * (meshes.len() + 1);
+    let root = names_end
+        + name.len()
+        + 1
+        + meshes
+            .iter()
+            .map(|mesh| mesh.node_name.len() + 1)
+            .sum::<usize>();
+    let first_child = root + 80 + 4 * meshes.len();
+
+    let mut mdl_size = first_child;
+    let mut mdx_size = 0usize;
+    for mesh in meshes {
+        mdl_size = mdl_size
+            .checked_add(mesh_block_size(mesh_size, mesh))
+            .ok_or_else(|| invalid("MDL size exceeds format limits"))?;
+        mdx_size = mdx_size
+            .checked_add((mesh.vertices.len() + 1) * mesh_stride(mesh.lightmap))
+            .ok_or_else(|| invalid("MDX size exceeds format limits"))?;
+    }
+    let mdl_len = u32::try_from(mdl_size).map_err(|_| invalid("MDL size exceeds format limits"))?;
+    let mdx_len = u32::try_from(mdx_size).map_err(|_| invalid("MDX size exceeds format limits"))?;
+    let file_size = mdl_size
+        .checked_add(MDL_PREAMBLE)
+        .ok_or_else(|| invalid("MDL size exceeds format limits"))?;
+    let mut mdl = vec![0; file_size];
+    let mut mdx = Vec::with_capacity(mdx_size);
+    word(&mut mdl, 4, mdl_len);
+    word(&mut mdl, 8, mdx_len);
+    let out = &mut mdl[MDL_PREAMBLE..];
+
+    word(out, 0, model_ptr[0]);
+    word(out, 4, model_ptr[1]);
+    out[8..8 + name.len()].copy_from_slice(name.as_bytes());
+    word(out, 40, root as u32);
+    word(out, 44, (meshes.len() + 1) as u32);
+    out[76] = 2; // geometry model
+    out[80] = 2; // tile classification
+    array(out, 88, root, 0);
+    TileSettings::default().write(out);
+    out[136..140].copy_from_slice(b"NULL");
+    word(out, 168, root as u32);
+    word(out, 176, mdx_len);
+    array(out, 184, 196, meshes.len() + 1);
+    let mut name_offset = names_end;
+    for (i, node_name) in std::iter::once(name)
+        .chain(meshes.iter().map(|mesh| mesh.node_name))
+        .enumerate()
+    {
+        word(out, 196 + 4 * i, name_offset as u32);
+        out[name_offset..name_offset + node_name.len()].copy_from_slice(node_name.as_bytes());
+        name_offset += node_name.len() + 1;
+    }
+
+    short(out, root, 1);
+    floats(out, root + 28, &[1.]);
+    array(out, root + 44, root + 80, meshes.len());
+    let mut child = first_child;
+    let mut min = [f32::INFINITY; 3];
+    let mut max = [f32::NEG_INFINITY; 3];
+    for (index, input) in meshes.iter().enumerate() {
+        word(out, root + 80 + 4 * index, child as u32);
+        short(out, child, 0x21);
+        short(out, child + 2, (index + 1) as u16);
+        short(out, child + 4, (index + 1) as u16);
+        word(out, child + 12, root as u32);
+        floats(out, child + 28, &[1.]);
+        let (mesh_min, mesh_max) =
+            encode_mesh_block(out, &mut mdx, child + 80, mesh_ptr, mesh_size, input)?;
+        for axis in 0..3 {
+            min[axis] = min[axis].min(mesh_min[axis]);
+            max[axis] = max[axis].max(mesh_max[axis]);
+        }
+        child += mesh_block_size(mesh_size, input);
+    }
+    let center = std::array::from_fn(|i| (f64::from(min[i]) + f64::from(max[i])) * 0.5);
+    let radius = meshes.iter().try_fold(0.0_f32, |radius, mesh| {
+        mesh_radius(mesh.vertices, center).map(|value| radius.max(value))
+    })?;
+    floats(out, 104, &min);
+    floats(out, 116, &max);
+    floats(out, 128, &[radius]);
+    Ok(ModelBytes { mdl, mdx })
+}
+
+fn mesh_block_size(header: usize, mesh: &StaticTileMesh<'_>) -> usize {
+    80 + header + mesh.triangles.len() * 38 + mesh.vertices.len() * 12 + 12
+}
+
+fn mesh_stride(lightmap: Option<Lightmap<'_>>) -> usize {
+    if lightmap.is_some() {
+        40
+    } else {
+        32
+    }
+}
+
+fn mesh_radius(vertices: &[Vertex], center: [f64; 3]) -> Result<f32> {
+    finite(
+        vertices
+            .iter()
+            .map(|v| distance(v.position.map(f64::from), center))
+            .fold(0., f64::max),
+    )
+}
+
+fn validate_mesh(mesh: &StaticTileMesh<'_>) -> Result<()> {
+    let StaticTileMesh {
+        texture,
+        vertices,
+        triangles,
+        lightmap,
+        ..
+    } = *mesh;
+    if !resref(texture) || texture.eq_ignore_ascii_case("null") {
+        return Err(invalid("expected a valid diffuse texture resref"));
     }
     if !(3..=u16::MAX as usize).contains(&vertices.len()) || !(1..=32768).contains(&triangles.len())
     {
@@ -261,8 +427,26 @@ fn encode_mesh(
             "lightmap requires a valid resref and finite UVs for every vertex",
         ));
     }
-    let stride = if lightmap.is_some() { 40 } else { 32 };
-    let mut mdx = Vec::with_capacity((vertices.len() + 1) * stride);
+    Ok(())
+}
+
+fn encode_mesh_block(
+    out: &mut [u8],
+    mdx: &mut Vec<u8>,
+    mesh: usize,
+    mesh_ptr: [u32; 2],
+    mesh_size: usize,
+    input: &StaticTileMesh<'_>,
+) -> Result<([f32; 3], [f32; 3])> {
+    let StaticTileMesh {
+        texture,
+        vertices,
+        triangles,
+        lightmap,
+        ..
+    } = *input;
+    let stride = mesh_stride(lightmap);
+    let mdx_start = mdx.len();
     let mut min = [f32::INFINITY; 3];
     let mut max = [f32::NEG_INFINITY; 3];
     let mut center = [0.0; 3];
@@ -293,81 +477,20 @@ fn encode_mesh(
     }
     let guard = mdx.len();
     mdx.resize(guard + stride, 0);
-    floats(&mut mdx, guard, &[1e7; 3]); // guard vertex
+    floats(mdx, guard, &[1e7; 3]); // guard vertex
     let center = center.map(|x| x / vertices.len() as f64);
-    let box_center = std::array::from_fn(|i| (f64::from(min[i]) + f64::from(max[i])) * 0.5);
-    let radius = |origin| {
-        finite(
-            vertices
-                .iter()
-                .map(|v| distance(v.position.map(f64::from), origin))
-                .fold(0., f64::max),
-        )
-    };
-
-    // All offsets below are relative to the geometry header, past the file prefix.
-    let child_name = if name.eq_ignore_ascii_case("mesh") {
-        "geometry"
-    } else {
-        "mesh"
-    };
-    let root = 204 + name.len() + 1 + child_name.len() + 1;
-    let child = root + 80 + 4;
-    let mesh = child + 80;
-    let (model_ptr, mesh_ptr, mesh_size) = match edition {
-        Edition::K1 => (K1_MODEL_LAYOUT, [4216656, 4216672], 332),
-        Edition::K2 => (K2_MODEL_LAYOUT, [4216880, 4216896], 340),
-    };
     let faces = mesh + mesh_size;
     let index_pointer = faces + triangles.len() * 32;
     let positions = index_pointer + 4;
     let index_count = positions + vertices.len() * 12;
     let indices = index_count + 8;
-    let size = indices + triangles.len() * 6;
-    let mut mdl = vec![0; 12 + size];
-    word(&mut mdl, 4, size as u32);
-    word(&mut mdl, 8, mdx.len() as u32);
-    let out = &mut mdl[12..];
-
-    word(out, 0, model_ptr[0]);
-    word(out, 4, model_ptr[1]);
-    out[8..8 + name.len()].copy_from_slice(name.as_bytes());
-    word(out, 40, root as u32);
-    word(out, 44, 2);
-    out[76] = 2; // geometry model
-    out[80] = 2; // tile classification
-
-    // The empty animation array marks the end of the packed node names.
-    array(out, 88, root, 0);
-    floats(out, 104, &min);
-    floats(out, 116, &max);
-    floats(out, 128, &[radius(box_center)?]);
-    TileSettings::default().write(out);
-    out[136..140].copy_from_slice(b"NULL");
-    word(out, 168, root as u32);
-    word(out, 176, mdx.len() as u32);
-    array(out, 184, 196, 2);
-    word(out, 196, 204);
-    word(out, 200, (205 + name.len()) as u32);
-    out[204..204 + name.len()].copy_from_slice(name.as_bytes());
-    out[205 + name.len()..root - 1].copy_from_slice(child_name.as_bytes());
-    short(out, root, 1);
-    floats(out, root + 28, &[1.]);
-    array(out, root + 44, root + 80, 1);
-    word(out, root + 80, child as u32);
-    short(out, child, 0x21);
-    short(out, child + 2, 1);
-    short(out, child + 4, 1);
-    word(out, child + 12, root as u32);
-    floats(out, child + 28, &[1.]);
-
     let header = &mut out[mesh..faces];
     word(header, 0, mesh_ptr[0]);
     word(header, 4, mesh_ptr[1]);
     array(header, 8, faces, triangles.len());
     floats(header, 20, &min);
     floats(header, 32, &max);
-    floats(header, 44, &[radius(center)?]);
+    floats(header, 44, &[mesh_radius(vertices, center)?]);
     floats(header, 48, &center.map(|x| x as f32));
     floats(header, 60, &[1.; 6]); // diffuse and ambient colors
     header[88..88 + texture.len()].copy_from_slice(texture.as_bytes());
@@ -395,10 +518,11 @@ fn encode_mesh(
         header[308] = 1;
     }
     header[313] = 1;
-    word(header, mesh_size - 4, positions as u32);
+    word(header, header.len() - 8, mdx_start as u32);
+    word(header, header.len() - 4, positions as u32);
     word(out, index_pointer, indices as u32);
     word(out, index_count, (triangles.len() * 3) as u32);
-    word(out, index_count + 4, 98); // inverted counter for the first mesh
+    word(out, index_count + 4, 98); // counter used by the canonical tile writer
     for (i, v) in vertices.iter().enumerate() {
         floats(out, positions + 12 * i, &v.position);
     }
@@ -458,5 +582,5 @@ fn encode_mesh(
         }
     }
     floats(out, faces - 16, &[finite(area)?]);
-    Ok(ModelBytes { mdl, mdx })
+    Ok((min, max))
 }
