@@ -164,6 +164,7 @@ Sample decoding and encoding belong to the media codec used by the caller.
 | --- | --- | --- |
 | Aurora and Odyssey GFF V3.2 | `GffDocument::to_bytes_with(GffWriteMode::Preserve)` keeps section offsets, field order, repeated labels, padding and trailing bytes. It supports same-type, same-width edits and rejects writes that conflict at a shared offset. | `GffDocument::to_bytes` rebuilds section tables and allows structural edits. `GffFile::to_bytes` continues to rebuild the tree. The legacy parser keeps the first occurrence of repeated labels. |
 | Infinity plaintext 2DA V1.0 | `TwoDaDocument::to_bytes_preserving_layout` retains spacing, line endings, comment lines and surplus cells. It accepts variable-length cell edits and fills missing cells with the default token as needed. | `TwoDa::to_bytes` and `TwoDaDocument::to_bytes` emit normalized whitespace and line endings and omit comments. |
+| Odyssey LYT | `LytDocument::to_bytes_preserving_source` replaces only edited XYZ coordinate tokens. It keeps original section order, labels, spacing, line endings, comments and trailing text. | `LytDocument::to_bytes` and `LytFile::to_bytes` write canonical ASCII. Use `LytFile` for section or topology changes. |
 | Infinity BIFF V1 | `BiffFile::replace_resource` replaces a same-size payload in place and preserves the directory and all other bytes. | No archive repacker. |
 | Eclipse GFF V4.0 | The inline scalar editor changes only the selected value's bytes, including in typed structs and struct lists. | No general tree writer yet. |
 | Eclipse ERF V2.0 | Resource names, order and payloads are retained. | The writer repacks the directory and payloads, so offsets and padding can change. |
@@ -175,7 +176,11 @@ explicitly when layout and untouched bytes matter.
 
 **LYT and VIS preserve scene data with canonical ASCII output.** LYT stores rooms, tracks, obstacles, and door hooks in file order. Door hooks retain the reserved column, XYZ position, and four orientation components in file order. VIS stores outgoing visibility per observer, including zero-count records, and writes lowercase room names in lexical order. Both `parse` methods enforce declared row counts, and both writers use CRLF line endings.
 
-Use `LytFile::parse_compatible` for retail inspection when a valid layout ends at `donelayout` and has text after it. It returns the first ignored non-comment line. Use `VisFile::parse_compatible` when a retail observer count disagrees with its indented target rows or an unindented observer omits its count. It keeps the indented targets and reports each recovered count by source line. Both methods leave the input bytes intact. Writing still emits canonical output, so keep the original bytes for exact re-export.
+Use `LytFile::parse_compatible` for retail inspection when a valid layout ends at `donelayout` and has text after it. It returns the first ignored non-comment line. Use `VisFile::parse_compatible` when a retail observer count disagrees with its indented target rows or an unindented observer omits its count. It keeps the indented targets and reports each recovered count by source line. Both methods leave the input bytes intact. The ordinary writers emit canonical output. Use `LytDocument::parse` or
+`parse_compatible`, then `set_position` and `to_bytes_preserving_source`,
+when only a room, track, obstacle or door hook position should change. The
+document preserves the exact input when you make no edits. Updating a room
+position in LYT doesn't relocate its separate WOK or other resources.
 
 **Binary string fields use a lossless encoding.** Bytes decode through a total, reversible
 Latin-1 mapping, so `encode(decode(x)) == x` holds for all 256 values. Real
