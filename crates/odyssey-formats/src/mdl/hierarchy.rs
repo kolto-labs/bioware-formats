@@ -87,6 +87,16 @@ impl Layout {
         })
     }
 
+    pub(super) fn preorder(&self) -> Vec<usize> {
+        let mut order = Vec::with_capacity(self.parents.len());
+        let mut pending = vec![0];
+        while let Some(id) = pending.pop() {
+            order.push(id);
+            pending.extend(self.children[id].iter().rev().copied());
+        }
+        order
+    }
+
     pub(super) fn write_links(&self, out: &mut [u8], offsets: &[usize]) {
         // A tree with n nodes always has n - 1 child links. Reserve that space
         // after the root so flat models keep their existing byte layout.
@@ -133,8 +143,8 @@ pub(super) fn write_group(out: &mut [u8], at: usize, id: u16, group: &TileGroup<
 
 #[derive(Clone, Copy)]
 pub(super) struct Transform {
-    position: [f64; 3],
-    rotation: [f64; 4],
+    pub(super) position: [f64; 3],
+    pub(super) rotation: [f64; 4],
 }
 
 impl Transform {
@@ -166,7 +176,17 @@ impl Transform {
         std::array::from_fn(|i| point[i] + w * twice_cross[i] + second_cross[i] + self.position[i])
     }
 
-    fn then(self, child: Self) -> Self {
+    pub(super) fn inverse(self) -> Self {
+        let [x, y, z, w] = self.rotation;
+        let mut inverse = Self {
+            position: [0.; 3],
+            rotation: [-x, -y, -z, w],
+        };
+        inverse.position = inverse.point(self.position.map(|coordinate| -coordinate));
+        inverse
+    }
+
+    pub(super) fn then(self, child: Self) -> Self {
         let [x, y, z, w] = self.rotation;
         let [a, b, c, d] = child.rotation;
         Self {
