@@ -1,0 +1,24 @@
+name: Verify native BC encoder on native Intel macOS
+on:
+  push:
+    branches: [cairo/verify-intel-bc-encoding-d798fa7]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: macos-15-intel
+    env:
+      RUSTFLAGS: -D warnings
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: d798fa77df3e70539586e98e3f86a7436c159599
+          persist-credentials: false
+      - name: Verify source commit and native architecture
+        run: |
+          test "$(git rev-parse HEAD)" = d798fa77df3e70539586e98e3f86a7436c159599
+          test "$(uname -m)" = x86_64
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --locked --workspace --all-targets
+      - run: cargo test --locked --workspace
