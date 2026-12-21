@@ -13,6 +13,7 @@ mod emitter;
 mod hierarchy;
 mod light;
 mod material;
+mod saber;
 mod skin;
 mod supermodel;
 
@@ -30,6 +31,7 @@ pub use light::{StaticTileLight, TileFlare};
 pub use material::{
     replace_pc_model_material, set_pc_model_uv_animations, MaterialSlot, MeshUvAnimation,
 };
+pub use saber::{LightsaberMesh, LIGHTSABER_VERTEX_COUNT};
 pub use skin::{SkinInfluence, SkinMesh};
 
 const K1_MODEL_LAYOUT: [u32; 2] = [4_273_776, 4_216_096];
@@ -202,20 +204,16 @@ impl ModelBytes {
         Ok(self)
     }
 
-    /// Set the model header fields without changing mesh or animation data.
+    /// Set shared PC Odyssey model header fields without changing geometry or animations.
     pub fn with_tile_settings(mut self, settings: TileSettings) -> Result<Self> {
         if !settings.animation_scale.is_finite() {
             return Err(invalid("tile animation scale must be finite"));
         }
-        if !self.mdl.starts_with(&[0; 4]) {
-            return Err(invalid("expected a PC binary MDL"));
+        let header = pc_model_geometry(&self.mdl)?;
+        if ModelClassification::from_byte(header[80]).is_none() {
+            return Err(invalid("unknown PC Odyssey model classification"));
         }
-        let header = self
-            .mdl
-            .get_mut(12..148)
-            .filter(|header| header[76] == 2 && header[80] == 2)
-            .ok_or_else(|| invalid("expected a complete PC tile model header"))?;
-        settings.write(header);
+        settings.write(&mut self.mdl[MDL_PREAMBLE..]);
         Ok(self)
     }
 }
@@ -493,6 +491,7 @@ pub fn encode_static_tile_hierarchy(
         &[],
         &[],
         &[],
+        &[],
     )
     .map(|(model, _, _)| model)
 }
@@ -604,9 +603,58 @@ pub fn encode_animated_tile_hierarchy_with_references(
     skins: &[SkinMesh<'_>],
     references: &[TileReference<'_>],
 ) -> Result<ModelBytes> {
+    encode_animated_tile_hierarchy_with_lightsabers(
+        edition,
+        name,
+        meshes,
+        collision,
+        lights,
+        emitters,
+        hierarchy,
+        animations,
+        dangly,
+        skins,
+        &[],
+        references,
+    )
+}
+
+/// Encode PC Odyssey geometry with dedicated Lightsaber render arrays and optional clips.
+///
+/// Each Lightsaber extension supplies 176 vertices in native storage order. The
+/// corresponding base mesh supplies its own positions and faces. The blade
+/// nodes store their render arrays in MDL, so they do not allocate MDX rows.
+#[allow(clippy::too_many_arguments)]
+pub fn encode_animated_tile_hierarchy_with_lightsabers(
+    edition: Edition,
+    name: &str,
+    meshes: &[StaticTileMesh<'_>],
+    collision: Option<&AabbTileMesh<'_>>,
+    lights: &[StaticTileLight<'_>],
+    emitters: &[StaticTileEmitter<'_>],
+    hierarchy: TileHierarchy<'_>,
+    animations: &[TileHierarchyAnimation<'_>],
+    dangly: &[DanglyMesh<'_>],
+    skins: &[SkinMesh<'_>],
+    lightsabers: &[LightsaberMesh<'_>],
+    references: &[TileReference<'_>],
+) -> Result<ModelBytes> {
     let (mut model, mut names, layout) = encode_tile_hierarchy(
-        edition, name, meshes, collision, lights, emitters, hierarchy, dangly, skins, references,
+        edition,
+        name,
+        meshes,
+        collision,
+        lights,
+        emitters,
+        hierarchy,
+        dangly,
+        skins,
+        lightsabers,
+        references,
     )?;
+    if !lightsabers.is_empty() {
+        model.mdl[MDL_PREAMBLE + 80] = ModelClassification::Lightsaber as u8;
+    }
     if collision.is_some() {
         names[1 + meshes.len()] = "";
     }
@@ -637,6 +685,7 @@ fn encode_tile_hierarchy<'a>(
     hierarchy: TileHierarchy<'a>,
     dangly: &[DanglyMesh<'_>],
     skins: &[SkinMesh<'_>],
+    lightsabers: &[LightsaberMesh<'_>],
     references: &[TileReference<'a>],
 ) -> Result<(ModelBytes, Vec<&'a str>, hierarchy::Layout)> {
     let render_count = meshes.len();
@@ -663,6 +712,19 @@ fn encode_tile_hierarchy<'a>(
             ));
         }
         *slot = MeshExtension::Dangly(deform);
+    }
+    for &lightsaber in lightsabers {
+        let mesh = meshes
+            .get(lightsaber.mesh_index)
+            .ok_or_else(|| invalid("Lightsaber index outside render meshes"))?;
+        let slot = &mut extensions[lightsaber.mesh_index];
+        if !matches!(slot, MeshExtension::None) {
+            return Err(invalid(
+                "Lightsaber and other mesh extensions cannot share a mesh",
+            ));
+        }
+        lightsaber.validate(mesh)?;
+        *slot = MeshExtension::Lightsaber(lightsaber);
     }
     if let Some(aabb) = collision {
         extensions.push(MeshExtension::Aabb(aabb));
@@ -792,12 +854,14 @@ fn encode_tile_hierarchy<'a>(
         } else {
             0
         };
-        mdx_size = mdx_size
-            .checked_add(
-                (mesh.vertices.len() + 1)
-                    * (mesh_stride(mesh.lightmap, aabb.is_some()) + skin_bytes),
-            )
-            .ok_or_else(|| invalid("MDX size exceeds format limits"))?;
+        if !matches!(extensions[index], MeshExtension::Lightsaber(_)) {
+            mdx_size = mdx_size
+                .checked_add(
+                    (mesh.vertices.len() + 1)
+                        * (mesh_stride(mesh.lightmap, aabb.is_some()) + skin_bytes),
+                )
+                .ok_or_else(|| invalid("MDX size exceeds format limits"))?;
+        }
     }
     for light in lights {
         mdl_size = mdl_size
@@ -1061,6 +1125,7 @@ fn encode_mesh_block(
         lightmap,
         ..
     } = *input;
+    let lightsaber = matches!(extension, MeshExtension::Lightsaber(_));
     let base_stride = mesh_stride(lightmap, collision.is_some());
     let stride = base_stride
         + if matches!(extension, MeshExtension::Skin(_)) {
@@ -1088,6 +1153,9 @@ fn encode_mesh_block(
             max[i] = max[i].max(v.position[i]);
             center[i] += f64::from(v.position[i]);
         }
+        if lightsaber {
+            continue;
+        }
         for x in v
             .position
             .iter()
@@ -1105,11 +1173,13 @@ fn encode_mesh_block(
             skin.append_mdx(mdx, index);
         }
     }
-    let guard = mdx.len();
-    mdx.resize(guard + stride, 0);
-    floats(mdx, guard, &[1e7; 3]); // guard vertex
-    if matches!(extension, MeshExtension::Skin(_)) {
-        floats(mdx, guard + base_stride, &[1.]);
+    if !lightsaber {
+        let guard = mdx.len();
+        mdx.resize(guard + stride, 0);
+        floats(mdx, guard, &[1e7; 3]); // guard vertex
+        if matches!(extension, MeshExtension::Skin(_)) {
+            floats(mdx, guard + base_stride, &[1.]);
+        }
     }
     let center = center.map(|x| x / vertices.len() as f64);
     let mesh_end = mesh + mesh_size;
@@ -1157,12 +1227,27 @@ fn encode_mesh_block(
         word(header, 272, u32::MAX);
         short(header, 306, 0);
     }
-    word(header, header.len() - 8, mdx_start as u32);
+    if lightsaber {
+        word(header, 252, 0);
+        word(header, 256, 0);
+        for offset in (260..304).step_by(4) {
+            word(header, offset, u32::MAX);
+        }
+    }
+    word(
+        header,
+        header.len() - 8,
+        if lightsaber { 0 } else { mdx_start as u32 },
+    );
     word(header, header.len() - 4, positions as u32);
     extension.write(out, mesh_end, vertices, base_stride);
     word(out, index_pointer, indices as u32);
     word(out, index_count, (triangles.len() * 3) as u32);
-    word(out, index_count + 4, 98); // counter used by the canonical tile writer
+    let mesh_sequence = match extension {
+        MeshExtension::Lightsaber(blade) => blade.sequence_counters[0],
+        _ => 98, // counter used by the canonical tile writer
+    };
+    word(out, index_count + 4, mesh_sequence);
     for (i, v) in vertices.iter().enumerate() {
         floats(out, positions + 12 * i, &v.position);
     }
