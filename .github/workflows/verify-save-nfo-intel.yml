@@ -1,0 +1,24 @@
+name: Verify exact Odyssey save metadata source on native Intel macOS
+on:
+  push:
+    branches: [cairo/verify-save-nfo-intel-1294423]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: macos-15-intel
+    env:
+      RUSTFLAGS: -D warnings
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 12944239fc409dc7ef5663b459f7fe38aae9f493
+          persist-credentials: false
+      - name: Verify source commit and native architecture
+        run: |
+          test "$(git rev-parse HEAD)" = 12944239fc409dc7ef5663b459f7fe38aae9f493
+          test "$(uname -m)" = x86_64
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --locked --workspace --all-targets
+      - run: cargo test --locked --workspace
