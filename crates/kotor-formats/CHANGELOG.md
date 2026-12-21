@@ -1,5 +1,63 @@
 # Changelog
 
+## [0.5.0](https://github.com/kolto-labs/bioware-formats/compare/v0.4.0...v0.5.0) (2026-12-21)
+
+
+### Features
+
+* add opt-in source-preserving GFF and Infinity 2DA writes ([#44](https://github.com/kolto-labs/bioware-formats/issues/44)) ([11be59d](https://github.com/kolto-labs/bioware-formats/commit/11be59dc5152fd3001cf158c70dfe1ff6b15f8ac))
+* **aurora:** read and write native BioWare DDS ([#46](https://github.com/kolto-labs/bioware-formats/issues/46)) ([6b1a6e8](https://github.com/kolto-labs/bioware-formats/commit/6b1a6e81c401e1f901498fed22e3874828aa1a8a))
+* **aurora:** share JRL quest definitions with Odyssey ([#42](https://github.com/kolto-labs/bioware-formats/issues/42)) ([cdf4346](https://github.com/kolto-labs/bioware-formats/commit/cdf4346310cbc55fd34b7e8ecbaffa84b73727ae))
+* **eclipse:** edit nested GFF4 scalars without repacking ([#57](https://github.com/kolto-labs/bioware-formats/issues/57)) ([d244ba1](https://github.com/kolto-labs/bioware-formats/commit/d244ba1a10d750d8725c6f310d9b995af6405587))
+* **formats:** encode static PC Odyssey MDL and MDX geometry ([#19](https://github.com/kolto-labs/bioware-formats/issues/19)) ([d94c7c2](https://github.com/kolto-labs/bioware-formats/commit/d94c7c21e33a55dc6d276a5acddd436892c88e05))
+* **infinity:** inspect KEY V1 and rename resource references ([#35](https://github.com/kolto-labs/bioware-formats/issues/35)) ([655ddee](https://github.com/kolto-labs/bioware-formats/commit/655ddee40f7cc35c5c7af1636a437d225176431b))
+* **infinity:** resolve and edit BIFF V1 payloads ([#59](https://github.com/kolto-labs/bioware-formats/issues/59)) ([2fbcefa](https://github.com/kolto-labs/bioware-formats/commit/2fbcefa1a89f72b113fb3eccdb2fcad93e0c8ebd))
+* **odyssey:** animate multiple named meshes in a tile ([#64](https://github.com/kolto-labs/bioware-formats/issues/64)) ([4348e00](https://github.com/kolto-labs/bioware-formats/commit/4348e00be2d266d2518ce52b18dffc1c52c2d769))
+* **odyssey:** author Odyssey path graphs ([#23](https://github.com/kolto-labs/bioware-formats/issues/23)) ([c6ac77c](https://github.com/kolto-labs/bioware-formats/commit/c6ac77c3f04514c3bd570c7ca3fd8fceef3340f7))
+* **odyssey:** bind PC models to named supermodels ([#76](https://github.com/kolto-labs/bioware-formats/issues/76)) ([e5f28f0](https://github.com/kolto-labs/bioware-formats/commit/e5f28f0e66bcfc44c1ac084da858368f4111c741))
+* **odyssey:** decode BC1 and BC3 TPC mip pixels ([#43](https://github.com/kolto-labs/bioware-formats/issues/43)) ([7db4f71](https://github.com/kolto-labs/bioware-formats/commit/7db4f7147e38efb1a756febb1c24e1c254ee13a9))
+* **odyssey:** edit PC model headers in place ([df76bee](https://github.com/kolto-labs/bioware-formats/commit/df76bee17f0619063de5532cdba02d8f75bc8cb0))
+* **odyssey:** encode animation tracks for PC tile models ([#50](https://github.com/kolto-labs/bioware-formats/issues/50)) ([5ce884b](https://github.com/kolto-labs/bioware-formats/commit/5ce884bdfd8d2b7aa3084bd8dd95ca87c6cbe00a))
+* **odyssey:** encode Bezier position and scale animation keys ([c927775](https://github.com/kolto-labs/bioware-formats/commit/c92777584106f6f91715731478fcaf768b0283c3))
+* **odyssey:** encode door and placeable collision walkmeshes ([#49](https://github.com/kolto-labs/bioware-formats/issues/49)) ([1a8ce23](https://github.com/kolto-labs/bioware-formats/commit/1a8ce23fd68f51f720f9a052bb9052fc3d311d12))
+* **odyssey:** encode nested tile animation tracks ([#66](https://github.com/kolto-labs/bioware-formats/issues/66)) ([851f15c](https://github.com/kolto-labs/bioware-formats/commit/851f15c8ac27b4b65943b1848328df74bf5b779d))
+* **odyssey:** encode Odyssey area walkmeshes ([#12](https://github.com/kolto-labs/bioware-formats/issues/12)) ([7f6b7d5](https://github.com/kolto-labs/bioware-formats/commit/7f6b7d58923b2aae606d1864782c3e667911a8c2))
+* **odyssey:** encode PC skin meshes and inverse bind poses ([#82](https://github.com/kolto-labs/bioware-formats/issues/82)) ([b1cd3ef](https://github.com/kolto-labs/bioware-formats/commit/b1cd3efa88232d0ce26d5583a27e43f3e0722fdf))
+* **odyssey:** encode static tile dummy hierarchies ([#65](https://github.com/kolto-labs/bioware-formats/issues/65)) ([a93ed0d](https://github.com/kolto-labs/bioware-formats/commit/a93ed0d81802df193a92d1d9d62b753f04cc4f06))
+* **odyssey:** encode static tile lights ([#62](https://github.com/kolto-labs/bioware-formats/issues/62)) ([d303001](https://github.com/kolto-labs/bioware-formats/commit/d30300193e48d37a558c3bfef94d108b54becf2f))
+* **odyssey:** encode static tile particle emitters ([#63](https://github.com/kolto-labs/bioware-formats/issues/63)) ([051160c](https://github.com/kolto-labs/bioware-formats/commit/051160cea4691718fd4c222fdbef0e5cde3ed86c))
+* **odyssey:** encode tile AABB collision nodes ([#61](https://github.com/kolto-labs/bioware-formats/issues/61)) ([8911148](https://github.com/kolto-labs/bioware-formats/commit/891114832482641b4aa7eee086b6b2a80b32a661))
+* **odyssey:** encode tiles with multiple mesh nodes ([#60](https://github.com/kolto-labs/bioware-formats/issues/60)) ([9e2850b](https://github.com/kolto-labs/bioware-formats/commit/9e2850bf99ea63cef73f9759ca8e85c6ad1b0ea6))
+* **odyssey:** expose native flipbook frame mip count ([#84](https://github.com/kolto-labs/bioware-formats/issues/84)) ([bea9886](https://github.com/kolto-labs/bioware-formats/commit/bea9886e9c76f546f9fd297725f5a6a1ad2c0f0d))
+* **odyssey:** expose tile model fog and animation scale ([c2e3931](https://github.com/kolto-labs/bioware-formats/commit/c2e39315805cdb668bfb827d1474a4f1bd4ac8f1))
+* **odyssey:** inspect and edit native save party tables ([#39](https://github.com/kolto-labs/bioware-formats/issues/39)) ([e65333b](https://github.com/kolto-labs/bioware-formats/commit/e65333b89fbce3e80e6b814e0189afa34555f795))
+* **odyssey:** inspect and edit saved inventory item state ([#40](https://github.com/kolto-labs/bioware-formats/issues/40)) ([d23736d](https://github.com/kolto-labs/bioware-formats/commit/d23736dd1a61adf35681b0ca1dff5d98d92fecff))
+* **odyssey:** preserve LYT source through position edits ([#73](https://github.com/kolto-labs/bioware-formats/issues/73)) ([64ee71c](https://github.com/kolto-labs/bioware-formats/commit/64ee71c099d149ebec3943a92771510dc50dc0fa))
+* **odyssey:** preserve MDL model classifications ([#74](https://github.com/kolto-labs/bioware-formats/issues/74)) ([76452a1](https://github.com/kolto-labs/bioware-formats/commit/76452a16619fcedc5f44873ff7e58f9559ed361f))
+* **odyssey:** preserve native TPC cubemaps ([#77](https://github.com/kolto-labs/bioware-formats/issues/77)) ([ca6e677](https://github.com/kolto-labs/bioware-formats/commit/ca6e6773ca58353c30f9c9b1580fe6ff9f98c2e3))
+* **odyssey:** read and edit save global variable tables ([#37](https://github.com/kolto-labs/bioware-formats/issues/37)) ([cc12bc8](https://github.com/kolto-labs/bioware-formats/commit/cc12bc88042c82af347ddc5b095e712aabbdecfc))
+* **odyssey:** read and write BC1 and BC3 DDS textures ([#45](https://github.com/kolto-labs/bioware-formats/issues/45)) ([ac0b0cf](https://github.com/kolto-labs/bioware-formats/commit/ac0b0cffa65905a67bd4096ccf5afb32c12cd297))
+* **odyssey:** read noncanonical retail layouts and visibility ([#70](https://github.com/kolto-labs/bioware-formats/issues/70)) ([1c06f4a](https://github.com/kolto-labs/bioware-formats/commit/1c06f4a41978f8aa75c43ee31deaf6bb24f79a89))
+* **odyssey:** replace existing model material references ([ead2a2c](https://github.com/kolto-labs/bioware-formats/commit/ead2a2c1459865ae9365ebec2b723e6bd454d543))
+* **odyssey:** round-trip compressed TPC flipbooks ([#78](https://github.com/kolto-labs/bioware-formats/issues/78)) ([8ca7c24](https://github.com/kolto-labs/bioware-formats/commit/8ca7c2490efd85d4e4afd6c33be0d0bf1df0d6bf))
+* **odyssey:** translate baked area walkmesh coordinates ([#48](https://github.com/kolto-labs/bioware-formats/issues/48)) ([c0139db](https://github.com/kolto-labs/bioware-formats/commit/c0139dbbd4998b9295ae3e8e79af5b2c810a6c24))
+* **odyssey:** write Bézier mesh material keys ([#69](https://github.com/kolto-labs/bioware-formats/issues/69)) ([6163d73](https://github.com/kolto-labs/bioware-formats/commit/6163d73daca36b934b52b7e9a3314763c333c67f))
+* **odyssey:** write exact capsule resource names ([#52](https://github.com/kolto-labs/bioware-formats/issues/52)) ([eb386f9](https://github.com/kolto-labs/bioware-formats/commit/eb386f94e57d85c9461d381fee3cc7de350add7d))
+* **odyssey:** write light animation tracks ([#71](https://github.com/kolto-labs/bioware-formats/issues/71)) ([16106d6](https://github.com/kolto-labs/bioware-formats/commit/16106d6fb6b8616a724ce2b8e1c7391cbeeb09fe))
+* **odyssey:** write mesh animation material keys ([#68](https://github.com/kolto-labs/bioware-formats/issues/68)) ([35e7fe7](https://github.com/kolto-labs/bioware-formats/commit/35e7fe7d08b74652d0211ab7f243ccb6238c0c7e))
+* **odyssey:** write packed MDL orientation keys ([#67](https://github.com/kolto-labs/bioware-formats/issues/67)) ([615edf9](https://github.com/kolto-labs/bioware-formats/commit/615edf904ee0f78c4c567ff17da1b463dbd12568))
+* **odyssey:** write particle emitter animation tracks ([#72](https://github.com/kolto-labs/bioware-formats/issues/72)) ([a90916b](https://github.com/kolto-labs/bioware-formats/commit/a90916bf144217dd77c0f62b0bc204cc43eb4b83))
+* **odyssey:** write PC dangly mesh deformation data ([#79](https://github.com/kolto-labs/bioware-formats/issues/79)) ([dd3d199](https://github.com/kolto-labs/bioware-formats/commit/dd3d1996ac70b213105fc8ebc6bf9939058f266c))
+* **textures:** encode shared native BC1 and BC3 blocks ([#83](https://github.com/kolto-labs/bioware-formats/issues/83)) ([3733084](https://github.com/kolto-labs/bioware-formats/commit/373308455bc98f00a33a5a23421d22ed98ce83ce))
+
+
+### Bug Fixes
+
+* **infinity:** preserve surplus cells in stock 2DA rows ([#41](https://github.com/kolto-labs/bioware-formats/issues/41)) ([a9c9a10](https://github.com/kolto-labs/bioware-formats/commit/a9c9a10112e814e18c998b0f4be4b7f7f9636515))
+* **odyssey:** edit materials in models with supermodels ([#75](https://github.com/kolto-labs/bioware-formats/issues/75)) ([adb6a58](https://github.com/kolto-labs/bioware-formats/commit/adb6a586fef6fb77d711af3a4a00fd262f3aa3d0))
+* **odyssey:** enforce the PC dangly vertex count limit ([#81](https://github.com/kolto-labs/bioware-formats/issues/81)) ([9f91a65](https://github.com/kolto-labs/bioware-formats/commit/9f91a65ee5192474418e5f02866eeafb2b445768))
+* **odyssey:** read legacy TPC frame rates on request ([#80](https://github.com/kolto-labs/bioware-formats/issues/80)) ([b7a42b5](https://github.com/kolto-labs/bioware-formats/commit/b7a42b524f7577047720cf3e684b578055459c90))
+
 ## [0.4.0](https://github.com/kolto-labs/kotor-formats/compare/v0.3.0...v0.4.0) (2026-12-16)
 
 
