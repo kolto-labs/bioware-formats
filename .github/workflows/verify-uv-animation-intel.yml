@@ -1,0 +1,24 @@
+name: Verify UV animation writer on native Intel macOS
+on:
+  push:
+    branches: [cairo/verify-uv-animation-intel-a88edcb]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: macos-15-intel
+    env:
+      RUSTFLAGS: -D warnings
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: a88edcbeb37cec783093c506dee0479c7b409531
+          persist-credentials: false
+      - name: Verify source commit and native architecture
+        run: |
+          test "$(git rev-parse HEAD)" = a88edcbeb37cec783093c506dee0479c7b409531
+          test "$(uname -m)" = x86_64
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --locked --workspace --all-targets
+      - run: cargo test --locked --workspace
