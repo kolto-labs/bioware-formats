@@ -63,6 +63,56 @@ mod tests {
     use super::*;
 
     #[test]
+    fn uses_the_signed_pc_runtime_vertex_count() {
+        use crate::mdl::{
+            encode_animated_tile_hierarchy_with_dangly, Edition, StaticTileMesh, TileHierarchy,
+        };
+
+        let encode = |edition, n| {
+            let vertex = |position| Vertex {
+                position,
+                normal: [0., 0., 1.],
+                uv: [0., 0.],
+            };
+            let mut vertices = vec![vertex([0., 0., 0.]); n];
+            vertices[1] = vertex([1., 0., 0.]);
+            vertices[2] = vertex([0., 1., 0.]);
+            let constraints = vec![0.; n];
+            encode_animated_tile_hierarchy_with_dangly(
+                edition,
+                "cloth",
+                &[StaticTileMesh {
+                    node_name: "mesh",
+                    texture: "cloth",
+                    vertices: &vertices,
+                    triangles: &[[0, 1, 2]],
+                    lightmap: None,
+                }],
+                None,
+                &[],
+                &[],
+                TileHierarchy::default(),
+                &[],
+                &[DanglyMesh {
+                    mesh_index: 0,
+                    displacement: 0.5,
+                    tightness: 0.75,
+                    period: 2.25,
+                    constraints: &constraints,
+                }],
+            )
+        };
+        for edition in [Edition::K1, Edition::K2] {
+            assert!(encode(edition, i16::MAX as usize).is_ok());
+            let error = encode(edition, i16::MAX as usize + 1).err().unwrap();
+            assert_eq!(
+                error.to_string(),
+                "PC dangly meshes support at most 32767 vertices"
+            );
+        }
+    }
+
+    #[test]
     fn writes_one_constraint_and_rest_position_for_each_seam_vertex() {
         let vertex = Vertex {
             position: [1., 2., 3.],
