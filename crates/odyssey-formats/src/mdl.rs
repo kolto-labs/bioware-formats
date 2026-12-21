@@ -36,6 +36,48 @@ pub struct ModelBytes {
     pub mdx: Vec<u8>,
 }
 
+/// Model-level settings shared by static and animated PC Odyssey tiles.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TileSettings {
+    pub affected_by_fog: bool,
+    pub animation_scale: f32,
+}
+
+impl Default for TileSettings {
+    fn default() -> Self {
+        Self {
+            affected_by_fog: true,
+            animation_scale: 1.0,
+        }
+    }
+}
+
+impl TileSettings {
+    fn write(self, header: &mut [u8]) {
+        header[83] = u8::from(self.affected_by_fog);
+        floats(header, 132, &[self.animation_scale]);
+    }
+}
+
+impl ModelBytes {
+    /// Set the model header fields without changing mesh or animation data.
+    pub fn with_tile_settings(mut self, settings: TileSettings) -> Result<Self> {
+        if !settings.animation_scale.is_finite() {
+            return Err(invalid("tile animation scale must be finite"));
+        }
+        if !self.mdl.starts_with(&[0; 4]) {
+            return Err(invalid("expected a PC binary MDL"));
+        }
+        let header = self
+            .mdl
+            .get_mut(12..148)
+            .filter(|header| header[76] == 2 && header[80] == 2)
+            .ok_or_else(|| invalid("expected a complete PC tile model header"))?;
+        settings.write(header);
+        Ok(self)
+    }
+}
+
 fn invalid(message: &'static str) -> Error {
     Error::new(ErrorKind::InvalidInput, message)
 }
@@ -240,13 +282,13 @@ fn encode_mesh(
     word(out, 44, 2);
     out[76] = 2; // geometry model
     out[80] = 2; // tile classification
-    out[83] = 1; // affected by fog
 
     // The empty animation array marks the end of the packed node names.
     array(out, 88, root, 0);
     floats(out, 104, &min);
     floats(out, 116, &max);
-    floats(out, 128, &[radius(box_center)?, 1.0]);
+    floats(out, 128, &[radius(box_center)?]);
+    TileSettings::default().write(out);
     out[136..140].copy_from_slice(b"NULL");
     word(out, 168, root as u32);
     word(out, 176, mdx.len() as u32);
