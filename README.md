@@ -65,7 +65,13 @@ pool after the column labels and row count.
 textured geometry, with a separate UV layer for optional lightmaps.
 `encode_static_tile` accepts named trimeshes directly below a dummy root.
 Each mesh keeps its own material and index array, and its vertices use the
-root's coordinate space. Use `encode_animated_mesh` to add named clips and
+root's coordinate space. Use `encode_static_tile_with_aabb` when a static tile
+also needs a collision mesh. Supply a surface ID for each face and an explicit
+tree whose first entry is the root. Each face must appear in exactly one leaf.
+This writes the model's AABB node. Area walkmesh files use the separate
+`odyssey_formats::walkmesh` API.
+
+Use `encode_animated_mesh` to add named clips and
 timed events to a single mesh. Clips can key
 position, XYZW rotation, and scale on the root and its mesh child.
 
