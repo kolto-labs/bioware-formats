@@ -14,12 +14,12 @@ mod light;
 mod material;
 
 pub use animation::{
-    decode_packed_orientation, Animation, AnimationEvent, AnimationTrack, Keyframe,
+    decode_packed_orientation, Animation, AnimationEvent, AnimationTrack, EmitterCurve, Keyframe,
     LightScalarProperty, PackedOrientationKey, TileAnimation, TileAnimationMesh, TileAnimationNode,
     TileHierarchyAnimation, TileLightTrack, TileNodeTrack,
 };
 pub use collision::{AabbEntry, AabbKind, AabbTileMesh};
-pub use emitter::{StaticEmitterController, StaticTileEmitter};
+pub use emitter::{emitter_animation_columns, StaticEmitterController, StaticTileEmitter};
 pub use hierarchy::{TileGroup, TileHierarchy, TileParent};
 pub use light::{StaticTileLight, TileFlare};
 pub use material::{replace_pc_model_material, MaterialSlot};
@@ -414,7 +414,7 @@ pub fn encode_static_tile_hierarchy(
 
 /// Append clips to the tile's node hierarchy without baking the static transforms.
 /// The AABB node stays static. Other nodes can receive transform tracks, and
-/// emitter nodes accept birth-rate tracks, meshes accept material tracks, and lights
+/// emitter nodes accept particle tracks, meshes accept material tracks, and lights
 /// accept color and scalar lighting tracks.
 #[allow(clippy::too_many_arguments)]
 pub fn encode_animated_tile_hierarchy(

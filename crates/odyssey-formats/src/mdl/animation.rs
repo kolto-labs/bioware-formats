@@ -131,6 +131,15 @@ pub enum TileLightTrack<'a> {
     ScalarBezier(LightScalarProperty, &'a [Keyframe<3>]),
 }
 
+/// Particle controller values in native component order.
+#[derive(Clone, Copy, Debug)]
+pub enum EmitterCurve<'a> {
+    Scalar(&'a [Keyframe<1>]),
+    ScalarBezier(&'a [Keyframe<3>]),
+    Color(&'a [Keyframe<3>]),
+    ColorBezier(&'a [Keyframe<9>]),
+}
+
 /// A timed controller on a tile node.
 #[derive(Clone, Copy, Debug)]
 pub enum TileNodeTrack<'a> {
@@ -147,6 +156,28 @@ pub enum TileNodeTrack<'a> {
     MeshSelfIlluminationBezier(&'a [Keyframe<9>]),
     /// Non-negative particle births per second on an emitter node.
     EmitterBirthRate(&'a [Keyframe<1>]),
+    Emitter {
+        kind: u32,
+        curve: EmitterCurve<'a>,
+    },
+}
+
+impl TileNodeTrack<'_> {
+    fn controller_id(self) -> u32 {
+        match self {
+            Self::Transform(AnimationTrack::Position(_) | AnimationTrack::PositionBezier(_)) => 8,
+            Self::Transform(AnimationTrack::Orientation(_)) | Self::PackedOrientation(_) => 20,
+            Self::Transform(AnimationTrack::Scale(_) | AnimationTrack::ScaleBezier(_)) => 36,
+            Self::EmitterBirthRate(_) => 88,
+            Self::Emitter { kind, .. } => kind,
+            Self::MeshSelfIllumination(_) | Self::MeshSelfIlluminationBezier(_) => 100,
+            Self::MeshAlpha(_) | Self::MeshAlphaBezier(_) => 132,
+            Self::Light(TileLightTrack::Color(_) | TileLightTrack::ColorBezier(_)) => 76,
+            Self::Light(
+                TileLightTrack::Scalar(property, _) | TileLightTrack::ScalarBezier(property, _),
+            ) => property.controller_id(),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -288,6 +319,14 @@ pub(super) fn append_hierarchy(
                     .any(|track| matches!(track, TileNodeTrack::EmitterBirthRate(_)))
             {
                 return Err(invalid("birth-rate keys require an emitter node"));
+            }
+            if !emitters.contains(&id)
+                && target
+                    .tracks
+                    .iter()
+                    .any(|track| matches!(track, TileNodeTrack::Emitter { .. }))
+            {
+                return Err(invalid("particle animation keys require an emitter node"));
             }
             if !render_meshes.contains(&id)
                 && target.tracks.iter().any(|track| {
@@ -444,33 +483,17 @@ fn write_node(
     }
     floats(mdl, node + 28, &[1.]);
 
-    let mut ordered = [None; 11];
-    for track in tracks {
-        let kind = match track {
-            TileNodeTrack::Transform(
-                AnimationTrack::Position(_) | AnimationTrack::PositionBezier(_),
-            ) => 0,
-            TileNodeTrack::Transform(AnimationTrack::Orientation(_))
-            | TileNodeTrack::PackedOrientation(_) => 1,
-            TileNodeTrack::Transform(AnimationTrack::Scale(_) | AnimationTrack::ScaleBezier(_)) => {
-                2
-            }
-            TileNodeTrack::EmitterBirthRate(_) => 3,
-            TileNodeTrack::MeshSelfIllumination(_)
-            | TileNodeTrack::MeshSelfIlluminationBezier(_) => 4,
-            TileNodeTrack::MeshAlpha(_) | TileNodeTrack::MeshAlphaBezier(_) => 5,
-            TileNodeTrack::Light(TileLightTrack::Color(_) | TileLightTrack::ColorBezier(_)) => 6,
-            TileNodeTrack::Light(
-                TileLightTrack::Scalar(property, _) | TileLightTrack::ScalarBezier(property, _),
-            ) => 7 + *property as usize,
-        };
-        if ordered[kind].replace(*track).is_some() {
-            return Err(invalid("duplicate animation track on one node"));
-        }
+    let mut ordered: Vec<_> = tracks
+        .iter()
+        .map(|&track| (track.controller_id(), track))
+        .collect();
+    ordered.sort_unstable_by_key(|(kind, _)| *kind);
+    if ordered.windows(2).any(|pair| pair[0].0 == pair[1].0) {
+        return Err(invalid("duplicate animation track on one node"));
     }
     let table = reserve(mdl, 16 * tracks.len())?;
     let data = mdl.len();
-    for (i, track) in ordered.into_iter().flatten().enumerate() {
+    for (i, (_, track)) in ordered.into_iter().enumerate() {
         let at = table + 16 * i;
         match track {
             TileNodeTrack::Transform(AnimationTrack::Position(keys)) => {
@@ -505,6 +528,29 @@ fn write_node(
                     return Err(invalid("emitter birth-rate keys must be non-negative"));
                 }
                 write_track(mdl, at, data, 88, keys, length, false)?;
+            }
+            TileNodeTrack::Emitter { kind, curve } => {
+                match (super::emitter_animation_columns(kind), curve) {
+                    (Some(1), EmitterCurve::Scalar(keys)) => {
+                        if kind == 88 && keys.iter().any(|key| key.value[0] < 0.) {
+                            return Err(invalid("emitter birth-rate keys must be non-negative"));
+                        }
+                        write_track(mdl, at, data, kind, keys, length, false)?;
+                    }
+                    (Some(1), EmitterCurve::ScalarBezier(keys)) => {
+                        if kind == 88 && keys.iter().any(|key| key.value[0] < 0.) {
+                            return Err(invalid("emitter birth-rate keys must be non-negative"));
+                        }
+                        write_track(mdl, at, data, kind, keys, length, true)?;
+                    }
+                    (Some(3), EmitterCurve::Color(keys)) => {
+                        write_track(mdl, at, data, kind, keys, length, false)?;
+                    }
+                    (Some(3), EmitterCurve::ColorBezier(keys)) => {
+                        write_track(mdl, at, data, kind, keys, length, true)?;
+                    }
+                    _ => return Err(invalid("unsupported emitter controller or key width")),
+                }
             }
             TileNodeTrack::MeshSelfIllumination(keys) => {
                 write_track(mdl, at, data, 100, keys, length, false)?;
