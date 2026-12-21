@@ -8,11 +8,13 @@ use std::io::{Error, ErrorKind, Result};
 
 mod animation;
 mod collision;
+mod emitter;
 mod light;
 mod material;
 
 pub use animation::{Animation, AnimationEvent, AnimationTrack, Keyframe};
 pub use collision::{AabbEntry, AabbKind, AabbTileMesh};
+pub use emitter::{StaticEmitterController, StaticTileEmitter};
 pub use light::{StaticTileLight, TileFlare};
 pub use material::{replace_pc_model_material, MaterialSlot};
 
@@ -303,6 +305,19 @@ pub fn encode_static_tile_with_lights(
     collision: Option<&AabbTileMesh<'_>>,
     lights: &[StaticTileLight<'_>],
 ) -> Result<ModelBytes> {
+    encode_static_tile_with_emitters(edition, name, meshes, collision, lights, &[])
+}
+
+/// Encode a static tile with visible meshes, optional AABB collision, lights, and emitters.
+/// Children are written in that order. Only mesh nodes contribute MDX vertex data.
+pub fn encode_static_tile_with_emitters(
+    edition: Edition,
+    name: &str,
+    meshes: &[StaticTileMesh<'_>],
+    collision: Option<&AabbTileMesh<'_>>,
+    lights: &[StaticTileLight<'_>],
+    emitters: &[StaticTileEmitter<'_>],
+) -> Result<ModelBytes> {
     let render_count = meshes.len();
     let collision_mesh = collision.map(|mesh| StaticTileMesh {
         node_name: mesh.node_name,
@@ -313,7 +328,7 @@ pub fn encode_static_tile_with_lights(
     });
     let meshes = meshes.iter().chain(collision_mesh.iter());
     let mesh_count = render_count + usize::from(collision.is_some());
-    let node_count = mesh_count + lights.len();
+    let node_count = mesh_count + lights.len() + emitters.len();
     if !resref(name) || node_count == 0 || node_count > u16::MAX as usize {
         return Err(invalid(
             "expected a valid tile name and one or more child nodes",
@@ -340,6 +355,12 @@ pub fn encode_static_tile_with_lights(
         }
         light.validate()?;
     }
+    for emitter in emitters {
+        if !resref(emitter.node_name) || !names.insert(emitter.node_name.to_ascii_lowercase()) {
+            return Err(invalid("tile node names must be valid and distinct"));
+        }
+        emitter.validate()?;
+    }
     let names_end = 196 + 4 * (node_count + 1);
     let root = names_end
         + name.len()
@@ -351,6 +372,10 @@ pub fn encode_static_tile_with_lights(
         + lights
             .iter()
             .map(|light| light.node_name.len() + 1)
+            .sum::<usize>()
+        + emitters
+            .iter()
+            .map(|emitter| emitter.node_name.len() + 1)
             .sum::<usize>();
     let first_child = root + 80 + 4 * node_count;
 
@@ -370,6 +395,11 @@ pub fn encode_static_tile_with_lights(
     for light in lights {
         mdl_size = mdl_size
             .checked_add(light.block_size())
+            .ok_or_else(|| invalid("MDL size exceeds format limits"))?;
+    }
+    for emitter in emitters {
+        mdl_size = mdl_size
+            .checked_add(emitter.block_size())
             .ok_or_else(|| invalid("MDL size exceeds format limits"))?;
     }
     let mdl_len = u32::try_from(mdl_size).map_err(|_| invalid("MDL size exceeds format limits"))?;
@@ -400,6 +430,7 @@ pub fn encode_static_tile_with_lights(
     for (i, node_name) in std::iter::once(name)
         .chain(meshes.clone().map(|mesh| mesh.node_name))
         .chain(lights.iter().map(|light| light.node_name))
+        .chain(emitters.iter().map(|emitter| emitter.node_name))
         .enumerate()
     {
         word(out, 196 + 4 * i, name_offset as u32);
@@ -440,6 +471,17 @@ pub fn encode_static_tile_with_lights(
         light.write(out, child);
         child += light.block_size();
     }
+    for (i, emitter) in emitters.iter().enumerate() {
+        let index = mesh_count + lights.len() + i;
+        word(out, root + 80 + 4 * index, child as u32);
+        short(out, child, 0x05);
+        short(out, child + 2, (index + 1) as u16);
+        short(out, child + 4, (index + 1) as u16);
+        word(out, child + 12, root as u32);
+        floats(out, child + 28, &[1.]);
+        emitter.write(out, child);
+        child += emitter.block_size();
+    }
     if mesh_count == 0 {
         min = [0.; 3];
         max = [0.; 3];
@@ -452,6 +494,37 @@ pub fn encode_static_tile_with_lights(
     floats(out, 116, &max);
     floats(out, 128, &[radius]);
     Ok(ModelBytes { mdl, mdx })
+}
+
+fn static_controller_size(values: &[f32]) -> usize {
+    16 + (values.len() + 1) * 4
+}
+
+fn write_static_controllers<'a>(
+    out: &mut [u8],
+    node: usize,
+    controllers: usize,
+    count: usize,
+    rows: impl Iterator<Item = (u32, &'a [f32])>,
+) {
+    if count == 0 {
+        return;
+    }
+    let data = controllers + count * 16;
+    let mut word_index = 0;
+    for (index, (kind, values)) in rows.enumerate() {
+        let row = controllers + index * 16;
+        word(out, row, kind);
+        short(out, row + 4, u16::MAX);
+        short(out, row + 6, 1);
+        short(out, row + 8, word_index as u16);
+        short(out, row + 10, (word_index + 1) as u16);
+        out[row + 12] = values.len() as u8;
+        floats(out, data + (word_index + 1) * 4, values);
+        word_index += values.len() + 1;
+    }
+    array(out, node + 56, controllers, count);
+    array(out, node + 68, data, word_index);
 }
 
 fn mesh_block_size(header: usize, mesh: &StaticTileMesh<'_>) -> usize {

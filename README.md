@@ -77,6 +77,12 @@ intensity controllers, and flare textures with their sizes, positions, and
 color shifts. Render meshes, an optional AABB mesh, and lights are written in
 that order. A light-only model has an empty MDX.
 
+Use `encode_static_tile_with_emitters` to add root-relative particle emitters.
+Supply time-zero controller rows and the native flags. The emitter's depth
+texture name and depth-texture flag are separate fields. An emitter-only tile
+has an empty MDX, and the reserved header byte can be carried through when
+rebuilding existing data.
+
 Use `encode_animated_mesh` to add named clips and
 timed events to a single mesh. Clips can key
 position, XYZW rotation, and scale on the root and its mesh child.
