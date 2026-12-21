@@ -1,0 +1,23 @@
+name: Verify exact Lightsaber writer on native Intel macOS
+on:
+  push:
+    branches: [cairo/verify-lightsaber-writer-intel-6bcae7e]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: macos-15-intel
+    env:
+      RUSTFLAGS: -D warnings
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 6bcae7e06fcf205b7112596cb3a23273cc6dc843
+          persist-credentials: false
+      - run: |
+          test "$(git rev-parse HEAD)" = 6bcae7e06fcf205b7112596cb3a23273cc6dc843
+          test "$(uname -m)" = x86_64
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --locked --workspace --all-targets
+      - run: cargo test --locked --workspace
