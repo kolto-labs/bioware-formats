@@ -105,6 +105,7 @@ mod tests {
                         vertices,
                         sequence_counters: [97, 94],
                     }],
+                    &[],
                 )
             };
             let pair = encode(&blade).unwrap();
