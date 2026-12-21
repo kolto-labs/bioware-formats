@@ -7,6 +7,15 @@ use super::{
 const NODE_HEADER_SIZE: usize = 80;
 const EMITTER_HEADER_SIZE: usize = 224;
 
+/// Number of components in one value of a supported emitter animation controller.
+pub fn emitter_animation_columns(kind: u32) -> Option<usize> {
+    match kind {
+        284 | 380 | 392 => Some(3),
+        80..=200 | 216..=240 | 252..=272 if kind & 3 == 0 => Some(1),
+        _ => None,
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct StaticEmitterController<'a> {
     pub kind: u32,
