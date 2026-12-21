@@ -414,7 +414,7 @@ pub fn encode_static_tile_hierarchy(
 
 /// Append clips to the tile's node hierarchy without baking the static transforms.
 /// The AABB node stays static. Other nodes can receive transform tracks, and
-/// emitter nodes also accept birth-rate tracks.
+/// emitter nodes also accept birth-rate tracks and meshes accept material tracks.
 #[allow(clippy::too_many_arguments)]
 pub fn encode_animated_tile_hierarchy(
     edition: Edition,
@@ -439,6 +439,7 @@ pub fn encode_animated_tile_hierarchy(
         &names,
         &layout.parents,
         names.len() as u32,
+        1..1 + meshes.len(),
         emitter_start..emitter_start + emitters.len(),
         animations,
     )?;

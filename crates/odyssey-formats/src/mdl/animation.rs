@@ -107,6 +107,10 @@ pub struct TileAnimation<'a> {
 pub enum TileNodeTrack<'a> {
     Transform(AnimationTrack<'a>),
     PackedOrientation(&'a [PackedOrientationKey]),
+    /// Opacity of a render mesh.
+    MeshAlpha(&'a [Keyframe<1>]),
+    /// RGB self-illumination of a render mesh.
+    MeshSelfIllumination(&'a [Keyframe<3>]),
     /// Non-negative particle births per second on an emitter node.
     EmitterBirthRate(&'a [Keyframe<1>]),
 }
@@ -182,6 +186,7 @@ pub(super) fn append<'a>(
         &names,
         &vec![0; names.len()],
         geometry_nodes,
+        1..names.len(),
         0..0,
         &clips,
     )
@@ -194,12 +199,14 @@ struct ClipNode<'a> {
     specified: bool,
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn append_hierarchy(
     model: &mut ModelBytes,
     edition: super::Edition,
     names: &[&str],
     parents: &[usize],
     geometry_nodes: u32,
+    render_meshes: std::ops::Range<usize>,
     emitters: std::ops::Range<usize>,
     animations: &[TileHierarchyAnimation<'_>],
 ) -> Result<()> {
@@ -245,6 +252,18 @@ pub(super) fn append_hierarchy(
                     .any(|track| matches!(track, TileNodeTrack::EmitterBirthRate(_)))
             {
                 return Err(invalid("birth-rate keys require an emitter node"));
+            }
+            if !render_meshes.contains(&id)
+                && target.tracks.iter().any(|track| {
+                    matches!(
+                        track,
+                        TileNodeTrack::MeshAlpha(_) | TileNodeTrack::MeshSelfIllumination(_)
+                    )
+                })
+            {
+                return Err(invalid(
+                    "mesh alpha and self-illumination keys require a render mesh",
+                ));
             }
             if !target.tracks.is_empty() {
                 nodes[id].tracks = target.tracks;
@@ -378,7 +397,7 @@ fn write_node(
     }
     floats(mdl, node + 28, &[1.]);
 
-    let mut ordered = [None; 4];
+    let mut ordered = [None; 6];
     for track in tracks {
         let kind = match track {
             TileNodeTrack::Transform(
@@ -390,6 +409,8 @@ fn write_node(
                 2
             }
             TileNodeTrack::EmitterBirthRate(_) => 3,
+            TileNodeTrack::MeshSelfIllumination(_) => 4,
+            TileNodeTrack::MeshAlpha(_) => 5,
         };
         if ordered[kind].replace(*track).is_some() {
             return Err(invalid("duplicate animation track on one node"));
@@ -432,6 +453,12 @@ fn write_node(
                     return Err(invalid("emitter birth-rate keys must be non-negative"));
                 }
                 write_track(mdl, at, data, 88, keys, length, false)?;
+            }
+            TileNodeTrack::MeshSelfIllumination(keys) => {
+                write_track(mdl, at, data, 100, keys, length, false)?;
+            }
+            TileNodeTrack::MeshAlpha(keys) => {
+                write_track(mdl, at, data, 132, keys, length, false)?;
             }
         }
     }
