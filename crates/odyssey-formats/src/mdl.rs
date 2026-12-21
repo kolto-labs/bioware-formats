@@ -54,6 +54,66 @@ pub struct ModelBytes {
     pub mdx: Vec<u8>,
 }
 
+/// The model classification byte used by PC Odyssey.
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ModelClassification {
+    Other = 0,
+    Effect = 1,
+    #[default]
+    Tile = 2,
+    Character = 4,
+    Door = 8,
+    Lightsaber = 16,
+    Placeable = 32,
+    Flyer = 64,
+}
+
+impl ModelClassification {
+    const KNOWN: [Self; 8] = [
+        Self::Other,
+        Self::Effect,
+        Self::Tile,
+        Self::Character,
+        Self::Door,
+        Self::Lightsaber,
+        Self::Placeable,
+        Self::Flyer,
+    ];
+
+    pub fn from_byte(byte: u8) -> Option<Self> {
+        Self::KNOWN.into_iter().find(|kind| *kind as u8 == byte)
+    }
+
+    pub fn parse(name: &str) -> Option<Self> {
+        Self::KNOWN
+            .into_iter()
+            .find(|kind| kind.as_str().eq_ignore_ascii_case(name))
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Other => "other",
+            Self::Effect => "effect",
+            Self::Tile => "tile",
+            Self::Character => "character",
+            Self::Door => "door",
+            Self::Lightsaber => "lightsaber",
+            Self::Placeable => "placeable",
+            Self::Flyer => "flyer",
+        }
+    }
+
+    /// ASCII compilation default when the second classification byte is unspecified.
+    pub fn default_subclass(self) -> u8 {
+        if self == Self::Placeable {
+            4
+        } else {
+            0
+        }
+    }
+}
+
 /// Model-level settings shared by static and animated PC Odyssey tiles.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TileSettings {
@@ -126,6 +186,14 @@ fn pc_model_geometry(mdl: &[u8]) -> Result<&[u8]> {
 }
 
 impl ModelBytes {
+    /// Set the classification metadata without changing model geometry or animations.
+    pub fn with_classification(mut self, class: ModelClassification, subclass: u8) -> Result<Self> {
+        pc_model_geometry(&self.mdl)?;
+        self.mdl[MDL_PREAMBLE + 80] = class as u8;
+        self.mdl[MDL_PREAMBLE + 81] = subclass;
+        Ok(self)
+    }
+
     /// Set the model header fields without changing mesh or animation data.
     pub fn with_tile_settings(mut self, settings: TileSettings) -> Result<Self> {
         if !settings.animation_scale.is_finite() {
@@ -572,7 +640,7 @@ fn encode_tile_hierarchy<'a>(
     word(out, 40, root as u32);
     word(out, 44, (node_count + 1) as u32);
     out[76] = 2; // geometry model
-    out[80] = 2; // tile classification
+    out[80] = ModelClassification::Tile as u8;
     array(out, 88, root, 0);
     TileSettings::default().write(out);
     out[136..140].copy_from_slice(b"NULL");
