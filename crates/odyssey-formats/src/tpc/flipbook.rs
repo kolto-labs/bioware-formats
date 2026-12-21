@@ -147,6 +147,14 @@ impl Flipbook {
         })
     }
 
+    /// Return the native mip count for a frame of the given dimensions.
+    ///
+    /// Odyssey frame chains stop once either shrinking axis reaches zero.
+    /// A zero dimension yields a count of zero.
+    pub fn frame_mip_count(width: u16, height: u16) -> usize {
+        (u16::BITS - width.min(height).leading_zeros()) as usize
+    }
+
     /// Read the playback settings from the current TXI.
     pub fn grid(&self) -> Result<FrameGrid, TpcError> {
         FrameGrid::parse(&self.txi, self.allow_legacy_rate)
@@ -202,9 +210,12 @@ fn frame_sizes(format: PixelFormat, width: u16, height: u16) -> Result<Vec<usize
     if !format.is_compressed() {
         return Err(TpcError("TPC flipbooks require BC1 or BC3"));
     }
-    // Native cycles stop once either shrinking frame axis reaches zero.
-    let count = u16::BITS - width.min(height).leading_zeros();
-    level_sizes(format, width, height, count as usize)
+    level_sizes(
+        format,
+        width,
+        height,
+        Flipbook::frame_mip_count(width, height),
+    )
 }
 
 fn packed_size(sizes: &[usize], count: usize) -> Result<u32, TpcError> {
