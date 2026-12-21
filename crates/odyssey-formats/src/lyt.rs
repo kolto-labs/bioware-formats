@@ -58,6 +58,16 @@ const SECTIONS: [&str; 4] = ["roomcount", "trackcount", "obstaclecount", "doorho
 impl LytFile {
     /// Reads counted sections with an optional MAXLAYOUT preamble.
     pub fn parse(data: &[u8]) -> Result<Self> {
+        Self::read(data, false).map(|(lyt, _)| lyt)
+    }
+
+    /// Read a layout through `donelayout`. The second value names the first
+    /// ignored non-comment line when a retail layout has additional text.
+    pub fn parse_compatible(data: &[u8]) -> Result<(Self, Option<usize>)> {
+        Self::read(data, true)
+    }
+
+    fn read(data: &[u8], allow_trailing_data: bool) -> Result<(Self, Option<usize>)> {
         let mut rows = lines(data, "LYT")?;
         let mut layout = Self::default();
         let mut seen = [false; 4];
@@ -67,6 +77,9 @@ impl LytFile {
         while let Some((line, row)) = rows.next() {
             last = line;
             if ended {
+                if allow_trailing_data {
+                    return Ok((layout, Some(line)));
+                }
                 return Err(invalid(line, "unexpected data after donelayout"));
             }
             let tokens: Vec<_> = row.split_ascii_whitespace().collect();
@@ -140,7 +153,7 @@ impl LytFile {
         if (began && !ended) || (!began && !seen.contains(&true)) {
             return Err(invalid(last + 1, "incomplete layout"));
         }
-        Ok(layout)
+        Ok((layout, None))
     }
 
     /// Emits canonical ASCII with CRLF endings after validating all public fields.
@@ -191,5 +204,21 @@ impl LytFile {
         }
         out.push_str("donelayout\r\n");
         Ok(out.into_bytes())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn compatibility_reports_trailing_data_after_a_complete_layout() {
+        let bytes = b"beginlayout\r\nroomcount 1\r\n  atrium 0 0 0\r\ndonelayout\r\n# note\r\nlegacy_room\r\n";
+        assert!(LytFile::parse(bytes).is_err());
+        let (layout, trailing_line) = LytFile::parse_compatible(bytes).unwrap();
+        assert_eq!(trailing_line, Some(6));
+        assert_eq!(layout.rooms[0].model, "atrium");
+        assert_eq!(LytFile::parse(&layout.to_bytes().unwrap()).unwrap(), layout);
+        assert!(LytFile::parse_compatible(b"beginlayout\nroomcount 1\ndonelayout\n").is_err());
     }
 }
