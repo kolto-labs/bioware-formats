@@ -12,6 +12,7 @@ mod emitter;
 mod hierarchy;
 mod light;
 mod material;
+mod supermodel;
 
 pub use animation::{
     decode_packed_orientation, Animation, AnimationEvent, AnimationTrack, EmitterCurve, Keyframe,
