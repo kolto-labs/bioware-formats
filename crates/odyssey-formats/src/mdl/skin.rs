@@ -169,6 +169,7 @@ mod tests {
         let names = ["root", "cloth", "bone_a", "bone_b"];
         let layout = Layout::new(
             &names,
+            1,
             TileHierarchy {
                 groups: &groups,
                 attachments: &[],

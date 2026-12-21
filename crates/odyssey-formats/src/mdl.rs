@@ -798,7 +798,7 @@ fn encode_tile_hierarchy<'a>(
         .chain(references.iter().map(|reference| reference.node_name))
         .chain(hierarchy.groups.iter().map(|group| group.name))
         .collect();
-    let layout = hierarchy::Layout::new(&ordered_names, hierarchy)?;
+    let layout = hierarchy::Layout::new(&ordered_names, render_count, hierarchy)?;
     if !skins.is_empty() {
         let order = layout.preorder();
         for &skin in skins {

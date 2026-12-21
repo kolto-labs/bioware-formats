@@ -1,4 +1,4 @@
-//! Named static dummy groups and leaf attachment for Odyssey tiles.
+//! Named static dummy groups and node attachment for Odyssey tiles.
 
 use super::{
     array, floats, invalid, short, static_controller_size, word, write_static_controllers,
@@ -31,7 +31,7 @@ pub struct TileParent<'a> {
     pub parent: &'a str,
 }
 
-/// Groups and optional leaf attachments. Unlisted leaves are children of the root.
+/// Groups and optional attachments. Unlisted render and effect nodes are children of the root.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct TileHierarchy<'a> {
     pub groups: &'a [TileGroup<'a>],
@@ -45,8 +45,12 @@ pub(super) struct Layout {
 }
 
 impl Layout {
-    /// IDs follow the name table. Groups are appended after all leaf IDs.
-    pub(super) fn new(names: &[&str], hierarchy: TileHierarchy<'_>) -> Result<Self> {
+    /// IDs follow the name table. Render meshes come first after the root.
+    pub(super) fn new(
+        names: &[&str],
+        render_count: usize,
+        hierarchy: TileHierarchy<'_>,
+    ) -> Result<Self> {
         let first_group = names.len() - hierarchy.groups.len();
         let ids: HashMap<_, _> = names
             .iter()
@@ -54,8 +58,10 @@ impl Layout {
             .map(|(id, name)| (name.to_ascii_lowercase(), id))
             .collect();
         let parent_id = |name: &str| match ids.get(&name.to_ascii_lowercase()) {
-            Some(&id) if id == 0 || id >= first_group => Ok(id),
-            _ => Err(invalid("tile parent is not the root or a dummy group")),
+            Some(&id) if id <= render_count || id >= first_group => Ok(id),
+            _ => Err(invalid(
+                "tile parent is not the root, a render mesh, or a dummy group",
+            )),
         };
         let mut parents = vec![0; names.len()];
         let mut attached = vec![false; first_group];
@@ -63,7 +69,7 @@ impl Layout {
             let id = *ids
                 .get(&link.node.to_ascii_lowercase())
                 .filter(|&&id| (1..first_group).contains(&id))
-                .ok_or_else(|| invalid("tile attachment does not name a leaf"))?;
+                .ok_or_else(|| invalid("tile attachment does not name a render or effect node"))?;
             if std::mem::replace(&mut attached[id], true) {
                 return Err(invalid("duplicate tile attachment"));
             }
@@ -266,6 +272,47 @@ fn cross([a, b, c]: [f64; 3], [x, y, z]: [f64; 3]) -> [f64; 3] {
 mod tests {
     use super::*;
     use crate::mdl::{encode_static_tile_hierarchy, Edition, StaticTileMesh, Vertex};
+
+    #[test]
+    fn render_meshes_parent_other_nodes_without_allowing_cycles() {
+        let names = ["room", "floor", "shelf", "lamp", "pivot"];
+        let groups = [TileGroup {
+            name: "pivot",
+            parent: "floor",
+            position: [1., 2., 3.],
+            orientation: [0., 0., 0., 1.],
+        }];
+        let shelf = TileParent {
+            node: "shelf",
+            parent: "FLOOR",
+        };
+        let lamp = TileParent {
+            node: "lamp",
+            parent: "shelf",
+        };
+        let attach = |attachments| TileHierarchy {
+            groups: &groups,
+            attachments,
+        };
+        let attachments = [shelf, lamp];
+        let layout = Layout::new(&names, 2, attach(&attachments)).unwrap();
+        assert_eq!(layout.parents, [0, 0, 1, 2, 1]);
+        assert_eq!(layout.preorder(), [0, 1, 2, 3, 4]);
+        assert_eq!(layout.world[4].position, [1., 2., 3.]);
+
+        let floor = TileParent {
+            node: "floor",
+            parent: "shelf",
+        };
+        let cycle = [shelf, floor];
+        assert!(Layout::new(&names, 2, attach(&cycle)).is_err());
+        let floor = TileParent {
+            node: "floor",
+            parent: "lamp",
+        };
+        let invalid_parent = [floor];
+        assert!(Layout::new(&names, 2, attach(&invalid_parent)).is_err());
+    }
 
     #[test]
     fn reference_nodes_use_native_payload_and_link_to_groups() {
