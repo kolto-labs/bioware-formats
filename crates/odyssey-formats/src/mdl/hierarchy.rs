@@ -1,0 +1,282 @@
+//! Named static dummy groups and leaf attachment for Odyssey tiles.
+
+use super::{
+    array, floats, invalid, short, static_controller_size, word, write_static_controllers,
+};
+use std::{collections::HashMap, io::Result};
+
+#[derive(Clone, Copy, Debug)]
+pub struct TileGroup<'a> {
+    pub name: &'a str,
+    pub parent: &'a str,
+    pub position: [f32; 3],
+    /// Unit quaternion in XYZW order.
+    pub orientation: [f32; 4],
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct TileParent<'a> {
+    pub node: &'a str,
+    pub parent: &'a str,
+}
+
+/// Groups and optional leaf attachments. Unlisted leaves are children of the root.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct TileHierarchy<'a> {
+    pub groups: &'a [TileGroup<'a>],
+    pub attachments: &'a [TileParent<'a>],
+}
+
+pub(super) struct Layout {
+    parents: Vec<usize>,
+    children: Vec<Vec<usize>>,
+    pub(super) world: Vec<Transform>,
+}
+
+impl Layout {
+    /// IDs follow the name table. Groups are appended after all leaf IDs.
+    pub(super) fn new(names: &[&str], hierarchy: TileHierarchy<'_>) -> Result<Self> {
+        let first_group = names.len() - hierarchy.groups.len();
+        let ids: HashMap<_, _> = names
+            .iter()
+            .enumerate()
+            .map(|(id, name)| (name.to_ascii_lowercase(), id))
+            .collect();
+        let parent_id = |name: &str| match ids.get(&name.to_ascii_lowercase()) {
+            Some(&id) if id == 0 || id >= first_group => Ok(id),
+            _ => Err(invalid("tile parent is not the root or a dummy group")),
+        };
+        let mut parents = vec![0; names.len()];
+        let mut attached = vec![false; first_group];
+        for link in hierarchy.attachments {
+            let id = *ids
+                .get(&link.node.to_ascii_lowercase())
+                .filter(|&&id| (1..first_group).contains(&id))
+                .ok_or_else(|| invalid("tile attachment does not name a leaf"))?;
+            if std::mem::replace(&mut attached[id], true) {
+                return Err(invalid("duplicate tile attachment"));
+            }
+            parents[id] = parent_id(link.parent)?;
+        }
+        let mut local = vec![Transform::IDENTITY; names.len()];
+        for (id, group) in (first_group..).zip(hierarchy.groups) {
+            parents[id] = parent_id(group.parent)?;
+            local[id] = Transform::new(group)?;
+        }
+        let mut children = vec![Vec::new(); names.len()];
+        for (node, &parent) in parents.iter().enumerate().skip(1) {
+            children[parent].push(node);
+        }
+        let mut world = vec![Transform::IDENTITY; names.len()];
+        let mut stack = vec![0];
+        let mut connected = 0;
+        while let Some(id) = stack.pop() {
+            connected += 1;
+            for &child in &children[id] {
+                world[child] = world[id].then(local[child]);
+                stack.push(child);
+            }
+        }
+        if connected != names.len() {
+            return Err(invalid("tile hierarchy contains a parent cycle"));
+        }
+        Ok(Self {
+            parents,
+            children,
+            world,
+        })
+    }
+
+    pub(super) fn write_links(&self, out: &mut [u8], offsets: &[usize]) {
+        // A tree with n nodes always has n - 1 child links. Reserve that space
+        // after the root so flat models keep their existing byte layout.
+        let mut links = offsets[0] + 80;
+        for (id, &at) in offsets.iter().enumerate() {
+            if id != 0 {
+                word(out, at + 12, offsets[self.parents[id]] as u32);
+            }
+            let children = &self.children[id];
+            if !children.is_empty() {
+                array(out, at + 44, links, children.len());
+                for &child in children {
+                    word(out, links, offsets[child] as u32);
+                    links += 4;
+                }
+            }
+        }
+    }
+}
+
+pub(super) fn group_size() -> usize {
+    80 + static_controller_size(&[0.; 3]) + static_controller_size(&[0.; 4])
+}
+
+pub(super) fn write_group(out: &mut [u8], at: usize, id: u16, group: &TileGroup<'_>) {
+    short(out, at, 1);
+    short(out, at + 2, id);
+    short(out, at + 4, id);
+    floats(out, at + 16, &group.position);
+    let [x, y, z, w] = group.orientation;
+    floats(out, at + 28, &[w, x, y, z]);
+    write_static_controllers(
+        out,
+        at,
+        at + 80,
+        2,
+        [
+            (8, group.position.as_slice()),
+            (20, group.orientation.as_slice()),
+        ]
+        .into_iter(),
+    );
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Transform {
+    position: [f64; 3],
+    rotation: [f64; 4],
+}
+
+impl Transform {
+    const IDENTITY: Self = Self {
+        position: [0.; 3],
+        rotation: [0., 0., 0., 1.],
+    };
+
+    fn new(group: &TileGroup<'_>) -> Result<Self> {
+        let position = group.position.map(f64::from);
+        let rotation = group.orientation.map(f64::from);
+        let length = rotation.iter().map(|x| x * x).sum::<f64>();
+        if position.iter().any(|v| !v.is_finite())
+            || !length.is_finite()
+            || (length - 1.).abs() > 0.001
+        {
+            return Err(invalid(
+                "dummy group requires a finite position and unit quaternion",
+            ));
+        }
+        Ok(Self { position, rotation })
+    }
+
+    pub(super) fn point(self, point: [f64; 3]) -> [f64; 3] {
+        let [x, y, z, w] = self.rotation;
+        let q = [x, y, z];
+        let twice_cross = cross(q, point).map(|v| 2. * v);
+        let second_cross = cross(q, twice_cross);
+        std::array::from_fn(|i| point[i] + w * twice_cross[i] + second_cross[i] + self.position[i])
+    }
+
+    fn then(self, child: Self) -> Self {
+        let [x, y, z, w] = self.rotation;
+        let [a, b, c, d] = child.rotation;
+        Self {
+            position: self.point(child.position),
+            rotation: [
+                w * a + x * d + y * c - z * b,
+                w * b - x * c + y * d + z * a,
+                w * c + x * b - y * a + z * d,
+                w * d - x * a - y * b - z * c,
+            ],
+        }
+    }
+}
+
+fn cross([a, b, c]: [f64; 3], [x, y, z]: [f64; 3]) -> [f64; 3] {
+    [b * z - c * y, c * x - a * z, a * y - b * x]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mdl::{encode_static_tile_hierarchy, Edition, StaticTileMesh, Vertex};
+
+    #[test]
+    fn nested_parents_keep_local_mesh_bytes_and_transform_model_bounds() {
+        let vertices = [[0., 0., 0.], [2., 0., 0.], [0., 2., 0.]].map(|position| Vertex {
+            position,
+            normal: [0., 0., 1.],
+            uv: [0.; 2],
+        });
+        let meshes = [StaticTileMesh {
+            node_name: "floor",
+            texture: "stone",
+            vertices: &vertices,
+            triangles: &[[0, 1, 2]],
+            lightmap: None,
+        }];
+        let groups = [
+            TileGroup {
+                name: "inner",
+                parent: "outer",
+                position: [2., 0., 1.],
+                orientation: [0., 0., 0., 1.],
+            },
+            TileGroup {
+                name: "outer",
+                parent: "room",
+                position: [10., 3., 0.],
+                orientation: [0., 0., 1., 0.],
+            },
+        ];
+        let attachments = [TileParent {
+            node: "floor",
+            parent: "inner",
+        }];
+        for edition in [Edition::K1, Edition::K2] {
+            let pair = encode_static_tile_hierarchy(
+                edition,
+                "room",
+                &meshes,
+                None,
+                &[],
+                &[],
+                TileHierarchy {
+                    groups: &groups,
+                    attachments: &attachments,
+                },
+            )
+            .unwrap();
+            let flat = crate::mdl::encode_static_tile(edition, "room", &meshes).unwrap();
+            assert_eq!(pair.mdx, flat.mdx);
+            let mdl = &pair.mdl[12..];
+            let read = |at| u32::from_le_bytes(mdl[at..at + 4].try_into().unwrap()) as usize;
+            let float = |at| f32::from_le_bytes(mdl[at..at + 4].try_into().unwrap());
+            let root = read(40);
+            let child = |at| {
+                assert_eq!(read(at + 48), 1);
+                let child = read(read(at + 44));
+                assert_eq!(read(child + 12), at);
+                child
+            };
+            let outer = child(root);
+            let inner = child(outer);
+            let mesh = child(inner);
+            assert_eq!(mdl[outer + 4], 3);
+            assert_eq!(mdl[inner + 4], 2);
+            assert_eq!(mdl[mesh + 4], 1);
+            assert_eq!([float(104), float(108), float(112)], [6., 1., 1.]);
+            assert_eq!([float(116), float(120), float(124)], [8., 3., 1.]);
+        }
+
+        let cycle = [
+            groups[0],
+            TileGroup {
+                parent: "inner",
+                ..groups[1]
+            },
+        ];
+        assert!(encode_static_tile_hierarchy(
+            Edition::K1,
+            "room",
+            &meshes,
+            None,
+            &[],
+            &[],
+            TileHierarchy {
+                groups: &cycle,
+                attachments: &attachments
+            },
+        )
+        .is_err());
+    }
+}

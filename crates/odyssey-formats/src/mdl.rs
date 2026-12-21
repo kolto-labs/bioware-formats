@@ -9,6 +9,7 @@ use std::io::{Error, ErrorKind, Result};
 mod animation;
 mod collision;
 mod emitter;
+mod hierarchy;
 mod light;
 mod material;
 
@@ -17,6 +18,7 @@ pub use animation::{
 };
 pub use collision::{AabbEntry, AabbKind, AabbTileMesh};
 pub use emitter::{StaticEmitterController, StaticTileEmitter};
+pub use hierarchy::{TileGroup, TileHierarchy, TileParent};
 pub use light::{StaticTileLight, TileFlare};
 pub use material::{replace_pc_model_material, MaterialSlot};
 
@@ -379,6 +381,29 @@ pub fn encode_static_tile_with_emitters(
     lights: &[StaticTileLight<'_>],
     emitters: &[StaticTileEmitter<'_>],
 ) -> Result<ModelBytes> {
+    encode_static_tile_hierarchy(
+        edition,
+        name,
+        meshes,
+        collision,
+        lights,
+        emitters,
+        TileHierarchy::default(),
+    )
+}
+
+/// Encode a tile whose mesh, light and emitter leaves can be parented to dummy groups.
+/// Collision stays at the root. Mesh vertices and light/emitter controllers are local
+/// to the enclosing group.
+pub fn encode_static_tile_hierarchy(
+    edition: Edition,
+    name: &str,
+    meshes: &[StaticTileMesh<'_>],
+    collision: Option<&AabbTileMesh<'_>>,
+    lights: &[StaticTileLight<'_>],
+    emitters: &[StaticTileEmitter<'_>],
+    hierarchy: TileHierarchy<'_>,
+) -> Result<ModelBytes> {
     let render_count = meshes.len();
     let collision_mesh = collision.map(|mesh| StaticTileMesh {
         node_name: mesh.node_name,
@@ -389,7 +414,7 @@ pub fn encode_static_tile_with_emitters(
     });
     let meshes = meshes.iter().chain(collision_mesh.iter());
     let mesh_count = render_count + usize::from(collision.is_some());
-    let node_count = mesh_count + lights.len() + emitters.len();
+    let node_count = mesh_count + lights.len() + emitters.len() + hierarchy.groups.len();
     if !resref(name) || node_count == 0 || node_count > u16::MAX as usize {
         return Err(invalid(
             "expected a valid tile name and one or more child nodes",
@@ -422,21 +447,31 @@ pub fn encode_static_tile_with_emitters(
         }
         emitter.validate()?;
     }
+    for group in hierarchy.groups {
+        if !resref(group.name) || !names.insert(group.name.to_ascii_lowercase()) {
+            return Err(invalid("tile node names must be valid and distinct"));
+        }
+    }
+    if collision.is_some_and(|aabb| {
+        hierarchy.attachments.iter().any(|link| {
+            link.node.eq_ignore_ascii_case(aabb.node_name)
+                && !link.parent.eq_ignore_ascii_case(name)
+        })
+    }) {
+        return Err(invalid("tile AABB collision must stay below the root"));
+    }
+    let ordered_names: Vec<_> = std::iter::once(name)
+        .chain(meshes.clone().map(|mesh| mesh.node_name))
+        .chain(lights.iter().map(|light| light.node_name))
+        .chain(emitters.iter().map(|emitter| emitter.node_name))
+        .chain(hierarchy.groups.iter().map(|group| group.name))
+        .collect();
+    let layout = hierarchy::Layout::new(&ordered_names, hierarchy)?;
     let names_end = 196 + 4 * (node_count + 1);
     let root = names_end
-        + name.len()
-        + 1
-        + meshes
-            .clone()
-            .map(|mesh| mesh.node_name.len() + 1)
-            .sum::<usize>()
-        + lights
+        + ordered_names
             .iter()
-            .map(|light| light.node_name.len() + 1)
-            .sum::<usize>()
-        + emitters
-            .iter()
-            .map(|emitter| emitter.node_name.len() + 1)
+            .map(|name| name.len() + 1)
             .sum::<usize>();
     let first_child = root + 80 + 4 * node_count;
 
@@ -463,6 +498,9 @@ pub fn encode_static_tile_with_emitters(
             .checked_add(emitter.block_size())
             .ok_or_else(|| invalid("MDL size exceeds format limits"))?;
     }
+    mdl_size = mdl_size
+        .checked_add(hierarchy.groups.len() * hierarchy::group_size())
+        .ok_or_else(|| invalid("MDL size exceeds format limits"))?;
     let mdl_len = u32::try_from(mdl_size).map_err(|_| invalid("MDL size exceeds format limits"))?;
     let mdx_len = u32::try_from(mdx_size).map_err(|_| invalid("MDX size exceeds format limits"))?;
     let file_size = mdl_size
@@ -488,12 +526,7 @@ pub fn encode_static_tile_with_emitters(
     word(out, 176, mdx_len);
     array(out, 184, 196, node_count + 1);
     let mut name_offset = names_end;
-    for (i, node_name) in std::iter::once(name)
-        .chain(meshes.clone().map(|mesh| mesh.node_name))
-        .chain(lights.iter().map(|light| light.node_name))
-        .chain(emitters.iter().map(|emitter| emitter.node_name))
-        .enumerate()
-    {
+    for (i, node_name) in ordered_names.into_iter().enumerate() {
         word(out, 196 + 4 * i, name_offset as u32);
         out[name_offset..name_offset + node_name.len()].copy_from_slice(node_name.as_bytes());
         name_offset += node_name.len() + 1;
@@ -501,17 +534,17 @@ pub fn encode_static_tile_with_emitters(
 
     short(out, root, 1);
     floats(out, root + 28, &[1.]);
-    array(out, root + 44, root + 80, node_count);
+    let mut offsets = Vec::with_capacity(node_count + 1);
+    offsets.push(root);
     let mut child = first_child;
     let mut min = [f32::INFINITY; 3];
     let mut max = [f32::NEG_INFINITY; 3];
     for (index, input) in meshes.clone().enumerate() {
-        word(out, root + 80 + 4 * index, child as u32);
+        offsets.push(child);
         let aabb = collision.filter(|_| index == render_count);
         short(out, child, if aabb.is_some() { 0x221 } else { 0x21 });
         short(out, child + 2, (index + 1) as u16);
         short(out, child + 4, (index + 1) as u16);
-        word(out, child + 12, root as u32);
         floats(out, child + 28, &[1.]);
         let (mesh_min, mesh_max) =
             encode_mesh_block(out, &mut mdx, child + 80, mesh_ptr, mesh_size, input, aabb)?;
@@ -523,34 +556,74 @@ pub fn encode_static_tile_with_emitters(
     }
     for (i, light) in lights.iter().enumerate() {
         let index = mesh_count + i;
-        word(out, root + 80 + 4 * index, child as u32);
+        offsets.push(child);
         short(out, child, 0x03);
         short(out, child + 2, (index + 1) as u16);
         short(out, child + 4, (index + 1) as u16);
-        word(out, child + 12, root as u32);
         floats(out, child + 28, &[1.]);
         light.write(out, child);
         child += light.block_size();
     }
     for (i, emitter) in emitters.iter().enumerate() {
         let index = mesh_count + lights.len() + i;
-        word(out, root + 80 + 4 * index, child as u32);
+        offsets.push(child);
         short(out, child, 0x05);
         short(out, child + 2, (index + 1) as u16);
         short(out, child + 4, (index + 1) as u16);
-        word(out, child + 12, root as u32);
         floats(out, child + 28, &[1.]);
         emitter.write(out, child);
         child += emitter.block_size();
+    }
+    for (index, group) in hierarchy.groups.iter().enumerate() {
+        offsets.push(child);
+        hierarchy::write_group(
+            out,
+            child,
+            (mesh_count + lights.len() + emitters.len() + index + 1) as u16,
+            group,
+        );
+        child += hierarchy::group_size();
+    }
+    layout.write_links(out, &offsets);
+    if !hierarchy.groups.is_empty() && mesh_count != 0 {
+        min = [f32::INFINITY; 3];
+        max = [f32::NEG_INFINITY; 3];
+        for (id, mesh) in meshes.clone().enumerate() {
+            for vertex in mesh.vertices {
+                for (axis, value) in layout.world[id + 1]
+                    .point(vertex.position.map(f64::from))
+                    .into_iter()
+                    .enumerate()
+                {
+                    let value = finite(value)?;
+                    min[axis] = min[axis].min(value);
+                    max[axis] = max[axis].max(value);
+                }
+            }
+        }
     }
     if mesh_count == 0 {
         min = [0.; 3];
         max = [0.; 3];
     }
     let center = std::array::from_fn(|i| (f64::from(min[i]) + f64::from(max[i])) * 0.5);
-    let radius = meshes.clone().try_fold(0.0_f32, |radius, mesh| {
-        mesh_radius(mesh.vertices, center).map(|value| radius.max(value))
-    })?;
+    let radius = if hierarchy.groups.is_empty() {
+        meshes.clone().try_fold(0.0_f32, |radius, mesh| {
+            mesh_radius(mesh.vertices, center).map(|value| radius.max(value))
+        })?
+    } else {
+        finite(
+            meshes
+                .enumerate()
+                .flat_map(|(id, mesh)| {
+                    let world = layout.world[id + 1];
+                    mesh.vertices
+                        .iter()
+                        .map(move |v| distance(world.point(v.position.map(f64::from)), center))
+                })
+                .fold(0., f64::max),
+        )?
+    };
     floats(out, 104, &min);
     floats(out, 116, &max);
     floats(out, 128, &[radius]);
