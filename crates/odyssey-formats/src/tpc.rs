@@ -41,8 +41,16 @@ impl PixelFormat {
         }
     }
 
+    fn block_compression(self) -> Option<BlockCompression> {
+        match self {
+            Self::Bc1 => Some(BlockCompression::Bc1),
+            Self::Bc3 => Some(BlockCompression::Bc3),
+            Self::Gray | Self::Rgb | Self::Rgba => None,
+        }
+    }
+
     fn is_compressed(self) -> bool {
-        matches!(self, Self::Bc1 | Self::Bc3)
+        self.block_compression().is_some()
     }
 
     /// Number of bytes for one level, including partial compression blocks.
@@ -56,8 +64,9 @@ impl PixelFormat {
                 .checked_mul(bytes_per_pixel)
         };
         let size = match self {
-            Self::Bc1 => BlockCompression::Bc1.level_size(width.into(), height.into()),
-            Self::Bc3 => BlockCompression::Bc3.level_size(width.into(), height.into()),
+            Self::Bc1 | Self::Bc3 => self
+                .block_compression()
+                .and_then(|format| format.level_size(width.into(), height.into())),
             Self::Gray => uncompressed_size(1),
             Self::Rgb => uncompressed_size(3),
             Self::Rgba => uncompressed_size(4),
@@ -396,10 +405,14 @@ fn decode_mip(
         return Err(TpcError("TPC mip data size does not match its dimensions"));
     }
 
-    let (format, pixels) = if format.is_compressed() {
+    let (format, pixels) = if let Some(compression) = format.block_compression() {
         (
             PixelFormat::Rgba,
-            Cow::Owned(decode_blocks(pixels, format, width, height)?),
+            Cow::Owned(
+                compression
+                    .decode_rgba(pixels, width.into(), height.into())
+                    .map_err(|error| TpcError(error.0))?,
+            ),
         )
     } else {
         (format, Cow::Borrowed(pixels.as_slice()))
@@ -410,91 +423,6 @@ fn decode_mip(
         format,
         pixels,
     })
-}
-
-fn decode_blocks(
-    input: &[u8],
-    format: PixelFormat,
-    width: u16,
-    height: u16,
-) -> Result<Vec<u8>, TpcError> {
-    let size = PixelFormat::Rgba.level_size(width, height)?;
-    let mut pixels = Vec::new();
-    pixels
-        .try_reserve_exact(size)
-        .map_err(|_| TpcError("could not allocate decoded TPC mip"))?;
-    pixels.resize(size, 0);
-
-    let (width, height) = (usize::from(width), usize::from(height));
-    let columns = width.div_ceil(4);
-    let alpha_bytes = if format == PixelFormat::Bc3 { 8 } else { 0 };
-    for (index, block) in input.chunks_exact(8 + alpha_bytes).enumerate() {
-        let color = &block[alpha_bytes..];
-        let endpoint0 = u16::from_le_bytes(color[..2].try_into().unwrap());
-        let endpoint1 = u16::from_le_bytes(color[2..4].try_into().unwrap());
-        let rgba0 = expand_rgb565(endpoint0);
-        let rgba1 = expand_rgb565(endpoint1);
-        let colors = if alpha_bytes != 0 || endpoint0 > endpoint1 {
-            [
-                rgba0,
-                rgba1,
-                blend(rgba0, rgba1, 1, 3),
-                blend(rgba0, rgba1, 2, 3),
-            ]
-        } else {
-            [rgba0, rgba1, blend(rgba0, rgba1, 1, 2), [0; 4]]
-        };
-        let color_indices = u32::from_le_bytes(color[4..].try_into().unwrap());
-        let mut alpha_indices = [0; 8];
-        let mut alpha = [255; 8];
-        if alpha_bytes != 0 {
-            alpha = alpha_palette(block[0], block[1]);
-            alpha_indices[..6].copy_from_slice(&block[2..8]);
-        }
-        let alpha_indices = u64::from_le_bytes(alpha_indices);
-        let (x, y) = (4 * (index % columns), 4 * (index / columns));
-        for row in 0..(height - y).min(4) {
-            for col in 0..(width - x).min(4) {
-                let i = 4 * row + col;
-                let mut pixel = colors[((color_indices >> (2 * i)) & 3) as usize];
-                if alpha_bytes != 0 {
-                    pixel[3] = alpha[((alpha_indices >> (3 * i)) & 7) as usize];
-                }
-                let offset = 4 * ((y + row) * width + x + col);
-                pixels[offset..offset + 4].copy_from_slice(&pixel);
-            }
-        }
-    }
-    Ok(pixels)
-}
-
-fn expand_rgb565(color: u16) -> [u8; 4] {
-    let r = ((color >> 11) & 31) as u8;
-    let g = ((color >> 5) & 63) as u8;
-    let b = (color & 31) as u8;
-    [
-        (r << 3) | (r >> 2),
-        (g << 2) | (g >> 4),
-        (b << 3) | (b >> 2),
-        255,
-    ]
-}
-
-fn blend(a: [u8; 4], b: [u8; 4], weight_b: u16, divisor: u16) -> [u8; 4] {
-    std::array::from_fn(|i| interpolate(a[i], b[i], weight_b, divisor))
-}
-
-fn interpolate(a: u8, b: u8, weight_b: u16, divisor: u16) -> u8 {
-    ((u16::from(a) * (divisor - weight_b) + u16::from(b) * weight_b) / divisor) as u8
-}
-
-fn alpha_palette(a: u8, b: u8) -> [u8; 8] {
-    let divisor = if a > b { 7 } else { 5 };
-    let mut colors = [a, b, 0, 0, 0, 0, 0, 255];
-    for weight_b in 1..divisor {
-        colors[usize::from(weight_b + 1)] = interpolate(a, b, weight_b, divisor);
-    }
-    colors
 }
 
 fn txi_text(bytes: &[u8]) -> Result<&[u8], TpcError> {

@@ -156,6 +156,12 @@ textures use `fp` where the cycle TXI expects `fps`. Read those with
 `Flipbook::parse_compatible` to recover the frame rate while keeping the
 original spelling. `grid().uses_legacy_rate` identifies that recovery.
 
+For authored pixels, `aurora_formats::block_compression::BlockCompression`
+encodes and decodes row-major RGBA at a single level. Supply the encoded
+levels to the TPC or DDS writer. BC1 encodes binary alpha using a threshold
+of 128. BC3 fits an interpolated alpha palette. Both encoders are lossy and
+repeat the last texel into partial blocks along the image edges.
+
 Use `odyssey_formats::dds` to interchange single-layer BC1 or BC3 levels with
 tools that read legacy DXT1 or DXT5 DDS. It copies the compressed blocks in
 mip order. TXI and the TPC alpha-test value stay with the source texture.
