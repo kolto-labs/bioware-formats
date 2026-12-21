@@ -8,13 +8,13 @@ use crate::{
 const TITLE: &str = "SAVEGAMENAME";
 
 /// The save browser's name and location, with optional play and cheat data.
-/// Slots without a display title can fall back to the directory name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SaveMetadata<'a> {
     pub title: Option<&'a str>,
     pub area_name: Option<&'a str>,
     pub last_module: Option<&'a str>,
     pub time_played: Option<u32>,
+    /// The cheat flag in bit 0. Other bits can represent non-cheat state.
     pub cheat_used: Option<bool>,
 }
 
@@ -28,7 +28,7 @@ pub fn read_save_metadata(file: &GffFile) -> Result<SaveMetadata<'_>> {
         _ => return Err(wrong_type("TIMEPLAYED", "DWORD")),
     };
     let cheat_used = match root.field("CHEATUSED").map(|field| &field.value) {
-        Some(FieldValue::Byte(value)) => Some(*value != 0),
+        Some(FieldValue::Byte(value)) => Some(*value & 1 != 0),
         None => None,
         _ => return Err(wrong_type("CHEATUSED", "BYTE")),
     };
@@ -129,6 +129,25 @@ mod tests {
             read_save_metadata(&reloaded).unwrap().title,
             Some("New title")
         );
+    }
+
+    #[test]
+    fn reads_the_cheat_bit_without_altering_the_native_flags() {
+        for flags in [0u8, 1, 2, 3] {
+            let mut file = GffFile::new_file("NFO ", "savenfo.res");
+            file.root
+                .add_field(GffField::new("CHEATUSED", FieldValue::Byte(flags)));
+            set_save_title(&mut file, "New title").unwrap();
+            let reloaded = GffFile::parse(&file.to_bytes().unwrap(), "savenfo.res").unwrap();
+            assert_eq!(
+                read_save_metadata(&reloaded).unwrap().cheat_used,
+                Some(flags % 2 == 1)
+            );
+            assert_eq!(
+                reloaded.root.field("CHEATUSED").unwrap().value,
+                FieldValue::Byte(flags)
+            );
+        }
     }
 
     #[test]
