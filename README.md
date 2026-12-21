@@ -165,6 +165,11 @@ repeat the last texel into partial blocks along the image edges.
 Use `odyssey_formats::dds` to interchange single-layer BC1 or BC3 levels with
 tools that read legacy DXT1 or DXT5 DDS. It copies the compressed blocks in
 mip order. TXI and the TPC alpha-test value stay with the source texture.
+The DDS reader also accepts the DX10 header for one 2D BC1 or BC3
+surface. Use `dds::encode_dx10` to write that header with its sRGB and
+alpha-mode metadata. A parsed DX10 surface writes back with that metadata
+and the same mip blocks. The ordinary `dds::encode` API writes legacy DDS.
+
 The [Microsoft DDS interchange layout](https://learn.microsoft.com/en-us/windows/win32/direct3ddds/dds-header)
 has a four-byte signature and a 124-byte header. Use
 `aurora_formats::bioware_dds` for the compact 20-byte native resource. The
