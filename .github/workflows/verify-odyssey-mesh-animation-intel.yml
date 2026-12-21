@@ -1,0 +1,24 @@
+name: Verify TPC legacy frame rates on native Intel macOS
+on:
+  push:
+    branches: [cairo/verify-tpc-legacy-intel-3622a5e]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: macos-15-intel
+    env:
+      RUSTFLAGS: -D warnings
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 3622a5e6d3ebb155afcd6b521a4d94e1ab381582
+          persist-credentials: false
+      - name: Verify source commit and native architecture
+        run: |
+          test "$(git rev-parse HEAD)" = 3622a5e6d3ebb155afcd6b521a4d94e1ab381582
+          test "$(uname -m)" = x86_64
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --locked --workspace --all-targets
+      - run: cargo test --locked --workspace
