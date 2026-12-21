@@ -20,7 +20,7 @@ the original Rust import paths and also provides the patcher INI API.
 | [`kotor-formats`](crates/kotor-formats) | Compatibility re-exports and the patcher INI API | `odyssey-formats` |
 | [`kotor-diff`](crates/kotor-diff) | Compares two files and says what changed | `kotor-formats` |
 | [`infinity-formats`](crates/infinity-formats) | Infinity Engine TLK V1 and plaintext 2DA V1.0 | none |
-| [`eclipse-formats`](crates/eclipse-formats) | Uncompressed Dragon Age: Origins PC ERF V2.0 and GFF V4.0 template inspection and inline root scalar editing | none |
+| [`eclipse-formats`](crates/eclipse-formats) | Uncompressed Dragon Age: Origins PC ERF V2.0 and GFF V4.0 template inspection and inline scalar editing | none |
 
 They are split so a consumer takes only what it needs. A script compiler can
 take the instruction set alone, or `kotor-ncs` when it also needs to read
@@ -39,8 +39,12 @@ the legacy crate in consumers that still use its INI editor.
 
 Infinity and Eclipse each keep their own versioned layouts. The Infinity
 TLK V1 writer packs string data while retaining each entry’s text bytes.
-Eclipse GFF V4.0 exposes struct templates and edits existing inline root
-scalars on PC, Xbox 360, and PS3. It retains all other bytes when editing.
+Eclipse GFF V4.0 exposes struct templates and edits existing inline scalars
+on PC, Xbox 360, and PS3. Use `StructStep::Field` or
+`StructStep::ListElement` with `scalar_at` and `set_scalar_at` to reach fields
+inside typed structs or homogeneous struct lists. A referenced struct is
+edited in place, so other references to it see the new value. Root scalar
+methods keep their existing behavior. Edits retain all other bytes.
 The ERF V2.0 codec retains UTF-16 names, resource order, and payloads while
 packing the ERF V2.0 directory and resources. Their writers preserve logical
 content and metadata. Original gaps, offsets, and padding may change.
@@ -135,7 +139,7 @@ Sample decoding and encoding belong to the media codec used by the caller.
 | --- | --- | --- |
 | Aurora and Odyssey GFF V3.2 | `GffDocument::to_bytes_with(GffWriteMode::Preserve)` keeps section offsets, field order, repeated labels, padding and trailing bytes. It supports same-type, same-width edits and rejects writes that conflict at a shared offset. | `GffDocument::to_bytes` rebuilds section tables and allows structural edits. `GffFile::to_bytes` continues to rebuild the tree. The legacy parser keeps the first occurrence of repeated labels. |
 | Infinity plaintext 2DA V1.0 | `TwoDaDocument::to_bytes_preserving_layout` retains spacing, line endings, comment lines and surplus cells. It accepts variable-length cell edits and fills missing cells with the default token as needed. | `TwoDa::to_bytes` and `TwoDaDocument::to_bytes` emit normalized whitespace and line endings and omit comments. |
-| Eclipse GFF V4.0 | The inline root scalar editor changes only the selected value's bytes. | No general tree writer yet. |
+| Eclipse GFF V4.0 | The inline scalar editor changes only the selected value's bytes, including in typed structs and struct lists. | No general tree writer yet. |
 | Eclipse ERF V2.0 | Resource names, order and payloads are retained. | The writer repacks the directory and payloads, so offsets and padding can change. |
 
 The GFF source-backed reader checks that references stay within their declared
