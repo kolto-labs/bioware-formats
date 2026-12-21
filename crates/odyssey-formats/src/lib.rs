@@ -18,6 +18,7 @@ pub mod mdl;
 pub mod party_table;
 pub mod pth;
 pub mod resource_type;
+pub mod save_metadata;
 pub mod ssf;
 pub mod tpc;
 pub mod twoda;
