@@ -1,4 +1,4 @@
-//! GFF V4.0 template inspection and lossless edits to inline root scalars.
+//! GFF V4.0 template inspection and lossless edits to inline scalars.
 //!
 //! [Dragon Age Toolset wire layout](https://www.datoolset.net/wiki/GFF).
 //! Unknown field types, references, and unedited data are retained as bytes.
@@ -10,6 +10,10 @@ use std::ops::Range;
 const HEADER_SIZE: usize = 28;
 const STRUCT_SIZE: usize = 16;
 const FIELD_SIZE: usize = 12;
+const STRUCT_FLAG: u16 = 0x4000;
+const LIST_FLAG: u16 = 0x8000;
+const REFERENCE_FLAG: u16 = 0x2000;
+const OFFSET_SIZE: usize = 4;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Error {
@@ -30,15 +34,15 @@ impl fmt::Display for Error {
             Self::UnsupportedPlatform(tag) => write!(f, "unsupported GFF V4.0 platform {tag:?}"),
             Self::InvalidDirectory => f.write_str("invalid GFF V4.0 template directory"),
             Self::InvalidRoot => f.write_str("invalid GFF V4.0 root data range"),
-            Self::MissingField(label) => write!(f, "missing root field {label}"),
+            Self::MissingField(label) => write!(f, "missing field {label}"),
             Self::UnsupportedField(label) => {
-                write!(f, "root field {label} is not an inline scalar")
+                write!(f, "unsupported wire type for field {label}")
             }
             Self::InvalidFieldRange(label) => {
-                write!(f, "invalid data range for root field {label}")
+                write!(f, "invalid data range or list index for field {label}")
             }
             Self::WrongScalarType(label) => {
-                write!(f, "scalar type does not match root field {label}")
+                write!(f, "scalar type does not match field {label}")
             }
         }
     }
@@ -75,6 +79,16 @@ pub enum Scalar {
     I64(i64),
     F32Bits(u32),
     F64Bits(u64),
+}
+
+/// One step from the root to the struct containing a scalar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum StructStep {
+    /// A field with a single typed struct.
+    Field(u32),
+    /// A zero-based element in a homogeneous list of typed structs.
+    ListElement { label: u32, index: usize },
 }
 
 #[derive(Debug, Clone)]
@@ -174,7 +188,13 @@ impl<'a> GffFile<'a> {
     }
 
     pub fn root_scalar(&self, label: u32) -> Result<Scalar, Error> {
-        let (type_id, range) = self.root_scalar_slot(label)?;
+        self.scalar_at(&[], label)
+    }
+
+    /// Read an inline scalar from the struct selected by a path from the root.
+    /// An empty path selects the root. Generic fields are outside this API.
+    pub fn scalar_at(&self, path: &[StructStep], label: u32) -> Result<Scalar, Error> {
+        let (type_id, range) = self.scalar_slot(path, label)?;
         let mut bytes = [0; 8];
         let width = range.len();
         bytes[..width].copy_from_slice(&self.bytes[range]);
@@ -200,7 +220,18 @@ impl<'a> GffFile<'a> {
     /// Edit one existing scalar of the same wire type, leaving all other
     /// bytes, including padding and unrecognized fields, intact.
     pub fn set_root_scalar(&mut self, label: u32, value: Scalar) -> Result<(), Error> {
-        let (type_id, range) = self.root_scalar_slot(label)?;
+        self.set_scalar_at(&[], label, value)
+    }
+
+    /// Edit an inline scalar in the selected struct without repacking the file.
+    /// A referenced struct is edited in place and its aliases see the new value.
+    pub fn set_scalar_at(
+        &mut self,
+        path: &[StructStep],
+        label: u32,
+        value: Scalar,
+    ) -> Result<(), Error> {
+        let (type_id, range) = self.scalar_slot(path, label)?;
         let (value_type, bits) = match value {
             Scalar::U8(value) => (0, u64::from(value)),
             Scalar::I8(value) => (1, value as u64),
@@ -225,13 +256,14 @@ impl<'a> GffFile<'a> {
         Ok(())
     }
 
-    fn root_scalar_slot(&self, label: u32) -> Result<(u16, Range<usize>), Error> {
-        let root = &self.templates[0];
-        let index = root
-            .fields
-            .binary_search_by_key(&label, |field| field.label)
-            .map_err(|_| Error::MissingField(label))?;
-        let field = root.fields[index];
+    fn scalar_slot(&self, path: &[StructStep], label: u32) -> Result<(u16, Range<usize>), Error> {
+        let mut template = &self.templates[0];
+        let mut start = self.data_start;
+        for step in path {
+            (template, start) = self.child_struct(template, start, *step)?;
+        }
+
+        let field = template.field(label)?;
         let width = match (field.flags, field.type_id) {
             (0, 0 | 1) => 1,
             (0, 2 | 3) => 2,
@@ -239,12 +271,81 @@ impl<'a> GffFile<'a> {
             (0, 6 | 7 | 9) => 8,
             _ => return Err(Error::UnsupportedField(label)),
         };
-        let range = bounded_records(field.offset, 1, width, root.size)
+        let range = bounded_records(field.offset, 1, width, template.size)
             .map_err(|_| Error::InvalidFieldRange(label))?;
-        Ok((
-            field.type_id,
-            self.data_start + range.start..self.data_start + range.end,
-        ))
+        Ok((field.type_id, start + range.start..start + range.end))
+    }
+
+    fn child_struct(
+        &self,
+        parent: &StructTemplate,
+        parent_start: usize,
+        step: StructStep,
+    ) -> Result<(&StructTemplate, usize), Error> {
+        let (label, index, list_flag) = match step {
+            StructStep::Field(label) => (label, None, 0),
+            StructStep::ListElement { label, index } => (label, Some(index), LIST_FLAG),
+        };
+        let field = parent.field(label)?;
+        if field.flags & !REFERENCE_FLAG != STRUCT_FLAG | list_flag {
+            return Err(Error::UnsupportedField(label));
+        }
+
+        let invalid = Error::InvalidFieldRange(label);
+        let child = self
+            .templates
+            .get(usize::from(field.type_id))
+            .ok_or(invalid)?;
+        let is_reference = field.flags & REFERENCE_FLAG != 0;
+        let stride = if is_reference {
+            OFFSET_SIZE
+        } else {
+            child.size
+        };
+        let field_size = if index.is_some() { OFFSET_SIZE } else { stride };
+        let field_slot =
+            bounded_records(field.offset, 1, field_size, parent.size).map_err(|_| invalid)?;
+        let field_start = parent_start + field_slot.start;
+        let stored_start = match index {
+            Some(index) => {
+                let list_start = self.reference_target(field_start).ok_or(invalid)?;
+                let count_slot = bounded_records(list_start, 1, OFFSET_SIZE, self.bytes.len())
+                    .map_err(|_| invalid)?;
+                let count = word(&self.bytes, count_slot.start, self.big_endian) as usize;
+                let members = bounded_records(count_slot.end, count, stride, self.bytes.len())
+                    .map_err(|_| invalid)?;
+                if index >= count {
+                    return Err(invalid);
+                }
+                members.start + index * stride
+            }
+            None => field_start,
+        };
+        let child_start = if is_reference {
+            self.reference_target(stored_start).ok_or(invalid)?
+        } else {
+            stored_start
+        };
+        bounded_records(child_start, 1, child.size, self.bytes.len()).map_err(|_| invalid)?;
+        Ok((child, child_start))
+    }
+
+    /// Callers validate the offset word within its containing struct or list.
+    fn reference_target(&self, start: usize) -> Option<usize> {
+        let offset = word(&self.bytes, start, self.big_endian);
+        if offset == u32::MAX {
+            return None;
+        }
+        self.data_start.checked_add(offset as usize)
+    }
+}
+
+impl StructTemplate {
+    fn field(&self, label: u32) -> Result<Field, Error> {
+        self.fields
+            .binary_search_by_key(&label, |field| field.label)
+            .map(|index| self.fields[index])
+            .map_err(|_| Error::MissingField(label))
     }
 }
 
