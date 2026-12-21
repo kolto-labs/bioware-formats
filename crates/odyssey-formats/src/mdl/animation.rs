@@ -1,7 +1,7 @@
 //! Animation records for the PC Odyssey root and mesh nodes.
 
 use super::{array, floats, invalid, short, word, ModelBytes};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::io::Result;
 
 const FILE_PREFIX: usize = 12;
@@ -45,11 +45,31 @@ pub struct Animation<'a> {
     pub mesh_tracks: &'a [AnimationTrack<'a>],
 }
 
-pub(super) fn append(
+/// Transform tracks bound to a named render mesh in the tile.
+#[derive(Clone, Copy, Debug)]
+pub struct TileAnimationMesh<'a> {
+    pub node_name: &'a str,
+    pub tracks: &'a [AnimationTrack<'a>],
+}
+
+/// One clip for the tile root and any subset of its direct render meshes.
+#[derive(Clone, Copy, Debug)]
+pub struct TileAnimation<'a> {
+    pub name: &'a str,
+    pub length: f32,
+    pub transition_time: f32,
+    pub events: &'a [AnimationEvent<'a>],
+    pub root_tracks: &'a [AnimationTrack<'a>],
+    pub meshes: &'a [TileAnimationMesh<'a>],
+}
+
+pub(super) fn append<'a>(
     model: &mut ModelBytes,
     edition: super::Edition,
     root_name: &str,
-    animations: &[Animation<'_>],
+    mesh_names: impl Iterator<Item = &'a str>,
+    geometry_nodes: u32,
+    animations: &[TileAnimation<'_>],
 ) -> Result<()> {
     if animations.is_empty() {
         return Ok(());
@@ -57,13 +77,38 @@ pub(super) fn append(
     if animations.len() > MAX_ANIMATIONS {
         return Err(invalid("too many animations"));
     }
+    let mesh_ids: HashMap<_, _> = mesh_names
+        .enumerate()
+        .map(|(index, name)| (name.to_ascii_lowercase(), (index + 1) as u16))
+        .collect();
     let table = reserve(&mut model.mdl, 4 * animations.len())?;
     let mut names = HashSet::new();
     for (i, clip) in animations.iter().enumerate() {
         if !names.insert(clip.name.to_ascii_lowercase()) {
             return Err(invalid("duplicate animation name"));
         }
-        let offset = write_clip(&mut model.mdl, edition, root_name, clip)?;
+        let mut meshes = Vec::with_capacity(clip.meshes.len());
+        let mut seen = HashSet::new();
+        for mesh in clip.meshes {
+            let id = *mesh_ids
+                .get(&mesh.node_name.to_ascii_lowercase())
+                .ok_or_else(|| invalid("animation target is not a tile render mesh"))?;
+            if !seen.insert(id) {
+                return Err(invalid("duplicate animation mesh target"));
+            }
+            if !mesh.tracks.is_empty() {
+                meshes.push((id, mesh.tracks));
+            }
+        }
+        meshes.sort_unstable_by_key(|(id, _)| *id);
+        let offset = write_clip(
+            &mut model.mdl,
+            edition,
+            root_name,
+            geometry_nodes,
+            clip,
+            &meshes,
+        )?;
         word(&mut model.mdl, table + 4 * i, relative(offset) as u32);
     }
     let size = relative(model.mdl.len());
@@ -81,7 +126,9 @@ fn write_clip(
     mdl: &mut Vec<u8>,
     edition: super::Edition,
     root_name: &str,
-    clip: &Animation<'_>,
+    geometry_nodes: u32,
+    clip: &TileAnimation<'_>,
+    meshes: &[(u16, &[AnimationTrack<'_>])],
 ) -> Result<usize> {
     if !clip.length.is_finite()
         || clip.length < 0.
@@ -109,22 +156,15 @@ fn write_clip(
     }
 
     let root = reserve(mdl, 80)?;
-    let has_mesh = !clip.mesh_tracks.is_empty();
-    let link = reserve(mdl, 4 * usize::from(has_mesh))?;
+    let links = reserve(mdl, 4 * meshes.len())?;
     write_node(mdl, root, 0, header, None, clip.root_tracks, clip.length)?;
-    if has_mesh {
+    for (index, &(id, tracks)) in meshes.iter().enumerate() {
         let mesh = reserve(mdl, 80)?;
-        write_node(
-            mdl,
-            mesh,
-            1,
-            header,
-            Some(root),
-            clip.mesh_tracks,
-            clip.length,
-        )?;
-        array(mdl, root + 44, relative(link), 1);
-        word(mdl, link, relative(mesh) as u32);
+        write_node(mdl, mesh, id, header, Some(root), tracks, clip.length)?;
+        word(mdl, links + index * 4, relative(mesh) as u32);
+    }
+    if !meshes.is_empty() {
+        array(mdl, root + 44, relative(links), meshes.len());
     }
 
     let pointers = match edition {
@@ -135,7 +175,7 @@ fn write_clip(
     word(mdl, header + 4, pointers[1]);
     write_name(mdl, header + 8, clip.name)?;
     word(mdl, header + 40, relative(root) as u32);
-    word(mdl, header + 44, 2); // Geometry node count, even when only the root is keyed.
+    word(mdl, header + 44, geometry_nodes); // The count includes unkeyed geometry.
     mdl[header + 76] = 5; // Animation geometry.
     floats(mdl, header + 80, &[clip.length, clip.transition_time]);
     write_name(mdl, header + 88, root_name)?;
@@ -347,6 +387,89 @@ mod tests {
             assert_eq!(read(header + 44), 2);
             assert_eq!(read(root + 48), 0);
             assert_eq!(read(root + 60), 1);
+        }
+    }
+
+    #[test]
+    fn animated_tile_uses_geometry_ids_and_preserves_unkeyed_meshes() {
+        use crate::mdl::{encode_animated_tile, encode_static_tile, StaticTileMesh};
+
+        let meshes = ["front", "middle", "back"].map(|name| StaticTileMesh {
+            node_name: name,
+            texture: "stone",
+            vertices: &VERTICES,
+            triangles: &FACES,
+            lightmap: None,
+        });
+        let front = [AnimationTrack::Scale(&[Keyframe {
+            time: 0.,
+            value: [0.5],
+        }])];
+        let back = [AnimationTrack::Position(&[Keyframe {
+            time: 1.,
+            value: [1., 2., 3.],
+        }])];
+        let targets = [
+            TileAnimationMesh {
+                node_name: "back",
+                tracks: &back,
+            },
+            TileAnimationMesh {
+                node_name: "Front",
+                tracks: &front,
+            },
+        ];
+        let clip = TileAnimation {
+            name: "move",
+            length: 1.,
+            transition_time: 0.,
+            events: &[],
+            root_tracks: &[],
+            meshes: &targets,
+        };
+        for edition in [Edition::K1, Edition::K2] {
+            let base = encode_static_tile(edition, "floor", &meshes).unwrap();
+            let pair =
+                encode_animated_tile(edition, "floor", &meshes, None, &[], &[], &[clip]).unwrap();
+            assert_eq!(pair.mdx, base.mdx);
+            assert_eq!(&pair.mdl[112..base.mdl.len()], &base.mdl[112..]);
+            let read = |at| u32::from_le_bytes(pair.mdl[at..at + 4].try_into().unwrap()) as usize;
+            let header = FILE_PREFIX + read(FILE_PREFIX + read(100));
+            let root = FILE_PREFIX + read(header + 40);
+            let children = FILE_PREFIX + read(root + 44);
+            assert_eq!(read(header + 44), 4);
+            assert_eq!(read(root + 48), 2);
+            for (index, id, controller) in [(0, 1, 36), (1, 3, 8)] {
+                let child = FILE_PREFIX + read(children + index * 4);
+                let id_at = u16::from_le_bytes(pair.mdl[child + 4..child + 6].try_into().unwrap());
+                assert_eq!(id_at, id);
+                assert_eq!(read(child + 12), root - FILE_PREFIX);
+                assert_eq!(read(FILE_PREFIX + read(child + 56)), controller);
+            }
+        }
+        for targets in [
+            [targets[0], targets[0]],
+            [
+                targets[0],
+                TileAnimationMesh {
+                    node_name: "other",
+                    tracks: &front,
+                },
+            ],
+        ] {
+            assert!(encode_animated_tile(
+                Edition::K1,
+                "floor",
+                &meshes,
+                None,
+                &[],
+                &[],
+                &[TileAnimation {
+                    meshes: &targets,
+                    ..clip
+                }]
+            )
+            .is_err());
         }
     }
 
