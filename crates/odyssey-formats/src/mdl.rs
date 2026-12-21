@@ -8,6 +8,7 @@ use std::io::{Error, ErrorKind, Result};
 
 mod animation;
 mod collision;
+mod dangly;
 mod emitter;
 mod hierarchy;
 mod light;
@@ -20,6 +21,8 @@ pub use animation::{
     TileHierarchyAnimation, TileLightTrack, TileNodeTrack,
 };
 pub use collision::{AabbEntry, AabbKind, AabbTileMesh};
+pub use dangly::DanglyMesh;
+use dangly::MeshExtension;
 pub use emitter::{emitter_animation_columns, StaticEmitterController, StaticTileEmitter};
 pub use hierarchy::{TileGroup, TileHierarchy, TileParent};
 pub use light::{StaticTileLight, TileFlare};
@@ -476,7 +479,14 @@ pub fn encode_static_tile_hierarchy(
     hierarchy: TileHierarchy<'_>,
 ) -> Result<ModelBytes> {
     encode_tile_hierarchy(
-        edition, name, meshes, collision, lights, emitters, hierarchy,
+        edition,
+        name,
+        meshes,
+        collision,
+        lights,
+        emitters,
+        hierarchy,
+        &[],
     )
     .map(|(model, _, _)| model)
 }
@@ -496,8 +506,41 @@ pub fn encode_animated_tile_hierarchy(
     hierarchy: TileHierarchy<'_>,
     animations: &[TileHierarchyAnimation<'_>],
 ) -> Result<ModelBytes> {
+    encode_animated_tile_hierarchy_with_dangly(
+        edition,
+        name,
+        meshes,
+        collision,
+        lights,
+        emitters,
+        hierarchy,
+        animations,
+        &[],
+    )
+}
+
+/// Encode supported PC Odyssey geometry and clips with optional dangly meshes.
+/// Each deformation entry selects a distinct render mesh by its index in `meshes`.
+///
+/// # Errors
+///
+/// Returns invalid input for an invalid model, duplicate or out-of-range mesh
+/// index, non-finite deformation values, or a constraint count that differs
+/// from the encoded vertex count.
+#[allow(clippy::too_many_arguments)]
+pub fn encode_animated_tile_hierarchy_with_dangly(
+    edition: Edition,
+    name: &str,
+    meshes: &[StaticTileMesh<'_>],
+    collision: Option<&AabbTileMesh<'_>>,
+    lights: &[StaticTileLight<'_>],
+    emitters: &[StaticTileEmitter<'_>],
+    hierarchy: TileHierarchy<'_>,
+    animations: &[TileHierarchyAnimation<'_>],
+    dangly: &[DanglyMesh<'_>],
+) -> Result<ModelBytes> {
     let (mut model, mut names, layout) = encode_tile_hierarchy(
-        edition, name, meshes, collision, lights, emitters, hierarchy,
+        edition, name, meshes, collision, lights, emitters, hierarchy, dangly,
     )?;
     if collision.is_some() {
         names[1 + meshes.len()] = "";
@@ -518,6 +561,7 @@ pub fn encode_animated_tile_hierarchy(
     Ok(model)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn encode_tile_hierarchy<'a>(
     edition: Edition,
     name: &'a str,
@@ -526,8 +570,32 @@ fn encode_tile_hierarchy<'a>(
     lights: &[StaticTileLight<'a>],
     emitters: &[StaticTileEmitter<'a>],
     hierarchy: TileHierarchy<'a>,
+    dangly: &[DanglyMesh<'_>],
 ) -> Result<(ModelBytes, Vec<&'a str>, hierarchy::Layout)> {
     let render_count = meshes.len();
+    let mut extensions = vec![MeshExtension::None; meshes.len()];
+    for &deform in dangly {
+        let mesh = meshes
+            .get(deform.mesh_index)
+            .ok_or_else(|| invalid("dangly mesh index outside render meshes"))?;
+        let slot = &mut extensions[deform.mesh_index];
+        if !matches!(slot, MeshExtension::None)
+            || deform.constraints.len() != mesh.vertices.len()
+            || !deform
+                .constraints
+                .iter()
+                .chain(&[deform.displacement, deform.tightness, deform.period])
+                .all(|value| value.is_finite())
+        {
+            return Err(invalid(
+                "expected one finite dangly constraint per vertex and distinct mesh indices",
+            ));
+        }
+        *slot = MeshExtension::Dangly(deform);
+    }
+    if let Some(aabb) = collision {
+        extensions.push(MeshExtension::Aabb(aabb));
+    }
     let collision_mesh = collision.map(|mesh| StaticTileMesh {
         node_name: mesh.node_name,
         texture: "NULL",
@@ -603,9 +671,7 @@ fn encode_tile_hierarchy<'a>(
     for (index, mesh) in meshes.clone().enumerate() {
         let aabb = collision.filter(|_| index == render_count);
         mdl_size = mdl_size
-            .checked_add(
-                mesh_block_size(mesh_size, mesh) + aabb.map_or(0, AabbTileMesh::section_size),
-            )
+            .checked_add(mesh_block_size(mesh_size, mesh) + extensions[index].size())
             .ok_or_else(|| invalid("MDL size exceeds format limits"))?;
         mdx_size = mdx_size
             .checked_add((mesh.vertices.len() + 1) * mesh_stride(mesh.lightmap, aabb.is_some()))
@@ -664,18 +730,25 @@ fn encode_tile_hierarchy<'a>(
     let mut max = [f32::NEG_INFINITY; 3];
     for (index, input) in meshes.clone().enumerate() {
         offsets.push(child);
-        let aabb = collision.filter(|_| index == render_count);
-        short(out, child, if aabb.is_some() { 0x221 } else { 0x21 });
+        let extension = extensions[index];
+        short(out, child, extension.flags());
         short(out, child + 2, (index + 1) as u16);
         short(out, child + 4, (index + 1) as u16);
         floats(out, child + 28, &[1.]);
-        let (mesh_min, mesh_max) =
-            encode_mesh_block(out, &mut mdx, child + 80, mesh_ptr, mesh_size, input, aabb)?;
+        let (mesh_min, mesh_max) = encode_mesh_block(
+            out,
+            &mut mdx,
+            child + 80,
+            mesh_ptr,
+            mesh_size,
+            input,
+            extension,
+        )?;
         for axis in 0..3 {
             min[axis] = min[axis].min(mesh_min[axis]);
             max[axis] = max[axis].max(mesh_max[axis]);
         }
-        child += mesh_block_size(mesh_size, input) + aabb.map_or(0, AabbTileMesh::section_size);
+        child += mesh_block_size(mesh_size, input) + extension.size();
     }
     for (i, light) in lights.iter().enumerate() {
         let index = mesh_count + i;
@@ -846,8 +919,12 @@ fn encode_mesh_block(
     mesh_ptr: [u32; 2],
     mesh_size: usize,
     input: &StaticTileMesh<'_>,
-    collision: Option<&AabbTileMesh<'_>>,
+    extension: MeshExtension<'_>,
 ) -> Result<([f32; 3], [f32; 3])> {
+    let collision = match extension {
+        MeshExtension::Aabb(aabb) => Some(aabb),
+        _ => None,
+    };
     let StaticTileMesh {
         texture,
         vertices,
@@ -895,7 +972,7 @@ fn encode_mesh_block(
     floats(mdx, guard, &[1e7; 3]); // guard vertex
     let center = center.map(|x| x / vertices.len() as f64);
     let mesh_end = mesh + mesh_size;
-    let faces = mesh_end + collision.map_or(0, AabbTileMesh::section_size);
+    let faces = mesh_end + extension.size();
     let index_pointer = faces + triangles.len() * 32;
     let positions = index_pointer + 4;
     let index_count = positions + vertices.len() * 12;
@@ -941,9 +1018,7 @@ fn encode_mesh_block(
     }
     word(header, header.len() - 8, mdx_start as u32);
     word(header, header.len() - 4, positions as u32);
-    if let Some(collision) = collision {
-        collision.write(out, mesh_end);
-    }
+    extension.write(out, mesh_end, vertices);
     word(out, index_pointer, indices as u32);
     word(out, index_count, (triangles.len() * 3) as u32);
     word(out, index_count + 4, 98); // counter used by the canonical tile writer
