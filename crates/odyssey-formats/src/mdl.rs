@@ -526,7 +526,8 @@ pub fn encode_animated_tile_hierarchy(
 ///
 /// Returns invalid input for an invalid model, duplicate or out-of-range mesh
 /// index, non-finite deformation values, or a constraint count that differs
-/// from the encoded vertex count.
+/// from the encoded vertex count. Dangly meshes may have at most 32,767
+/// vertices because the PC runtime reads that count as a signed short.
 #[allow(clippy::too_many_arguments)]
 pub fn encode_animated_tile_hierarchy_with_dangly(
     edition: Edition,
@@ -578,6 +579,9 @@ fn encode_tile_hierarchy<'a>(
         let mesh = meshes
             .get(deform.mesh_index)
             .ok_or_else(|| invalid("dangly mesh index outside render meshes"))?;
+        if mesh.vertices.len() > i16::MAX as usize {
+            return Err(invalid("PC dangly meshes support at most 32767 vertices"));
+        }
         let slot = &mut extensions[deform.mesh_index];
         if !matches!(slot, MeshExtension::None)
             || deform.constraints.len() != mesh.vertices.len()
