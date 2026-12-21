@@ -15,6 +15,14 @@ pub struct ActionSig {
     pub params: Vec<ParamSig>,
 }
 
+/// One file-scope constant declared in `nwscript.nss`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NwConstant {
+    pub ty: Ty,
+    pub name: String,
+    pub value: String,
+}
+
 /// Engine-function signatures supplied by the caller.
 ///
 /// kotor-ncs ships no engine-function data. Build the table from the
@@ -23,6 +31,8 @@ pub struct ActionSig {
 #[derive(Clone, Debug, Default)]
 pub struct ActionTable {
     actions: Vec<Option<ActionSig>>,
+    param_names: Vec<Vec<String>>,
+    constants: Vec<NwConstant>,
 }
 
 impl ActionTable {
@@ -33,21 +43,59 @@ impl ActionTable {
 
     /// A table from signatures indexed by routine id; `None` marks a gap.
     pub fn new(actions: Vec<Option<ActionSig>>) -> Self {
-        Self { actions }
+        let param_names = Vec::new();
+        Self {
+            actions,
+            param_names,
+            constants: Vec::new(),
+        }
     }
 
-    /// Parse the function prototypes of an `nwscript.nss` source.
+    /// Parse the function prototypes and constants of an `nwscript.nss` source.
     ///
-    /// Comments are skipped. Constants and anything that is not a
-    /// function prototype are ignored.
+    /// Comments are skipped. Prototypes are indexed in declaration order;
+    /// file-scope constants are preserved for symbolic constant recovery.
     pub fn from_nwscript(src: &str) -> Self {
         let code = strip_comments(src);
-        let actions = code
-            .split(';')
-            .filter_map(parse_prototype)
-            .map(Some)
-            .collect();
-        Self { actions }
+        let mut actions = Vec::new();
+        let mut param_names = Vec::new();
+        let mut constants = Vec::new();
+        for stmt in declarations(&code) {
+            if let Some((sig, pnames)) = parse_prototype_with_names(stmt) {
+                actions.push(Some(sig));
+                param_names.push(pnames);
+            } else if let Some(c) = parse_constant(stmt) {
+                constants.push(c);
+            }
+        }
+        Self {
+            actions,
+            param_names,
+            constants,
+        }
+    }
+
+    /// Parameter names for an engine routine id, when parsed from `nwscript.nss`.
+    pub fn param_names(&self, id: u16) -> Option<&[String]> {
+        self.param_names.get(id as usize).map(Vec::as_slice)
+    }
+
+    /// File-scope constants parsed from `nwscript.nss`.
+    pub fn constants(&self) -> &[NwConstant] {
+        &self.constants
+    }
+
+    /// Find a unique exact name. Ambiguous declarations have no unique id.
+    pub fn find_by_name(&self, name: &str) -> Option<(u16, &ActionSig)> {
+        let mut matching = self.actions.iter().enumerate().filter_map(|(i, slot)| {
+            let sig = slot.as_ref()?;
+            (sig.name == name).then_some((i, sig))
+        });
+        let (index, sig) = matching.next()?;
+        matching
+            .next()
+            .is_none()
+            .then_some((u16::try_from(index).ok()?, sig))
     }
 
     pub fn get(&self, id: u16) -> Option<&ActionSig> {
@@ -71,12 +119,6 @@ fn strip_comments(src: &str) -> String {
         if in_str {
             let c = src[i..].chars().next().unwrap();
             out.push(c);
-            if c == '\\' && i + 1 < b.len() {
-                let n = src[i + 1..].chars().next().unwrap();
-                out.push(n);
-                i += 1 + n.len_utf8();
-                continue;
-            }
             if c == '"' {
                 in_str = false;
             }
@@ -85,8 +127,8 @@ fn strip_comments(src: &str) -> String {
             in_str = true;
             out.push('"');
             i += 1;
-        } else if b[i..].starts_with(b"//") {
-            while i < b.len() && b[i] != b'\n' {
+        } else if b[i] == b'#' || b[i..].starts_with(b"//") {
+            while i < b.len() && !matches!(b[i], b'\n' | b'\r') {
                 i += 1;
             }
         } else if b[i..].starts_with(b"/*") {
@@ -103,6 +145,34 @@ fn strip_comments(src: &str) -> String {
         }
     }
     out
+}
+
+// Only terminated declarations outside function and struct bodies.
+// String literals may contain semicolons, braces or comment delimiters.
+fn declarations(src: &str) -> Vec<&str> {
+    let (mut depth, mut quoted, mut start) = (0usize, false, 0);
+    let mut result = Vec::new();
+    for (i, c) in src.char_indices() {
+        match c {
+            '"' => quoted = !quoted,
+            '{' if !quoted => depth += 1,
+            '}' if !quoted => {
+                depth = depth.saturating_sub(1);
+                start = i + 1;
+            }
+            ';' if !quoted && depth == 0 => {
+                result.push(&src[start..i]);
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    result
+}
+
+fn identifier(s: &str) -> bool {
+    matches!(s.as_bytes().first(), Some(b'a'..=b'z' | b'A'..=b'Z' | b'_'))
+        && s.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
 }
 
 fn parse_ty(word: &str) -> Option<Ty> {
@@ -122,18 +192,19 @@ fn parse_ty(word: &str) -> Option<Ty> {
     })
 }
 
-fn parse_prototype(stmt: &str) -> Option<ActionSig> {
+fn parse_prototype_with_names(stmt: &str) -> Option<(ActionSig, Vec<String>)> {
     let stmt = stmt.trim();
     let open = stmt.find('(')?;
-    let close = stmt.rfind(')')?;
+    let rest = stmt.get(open + 1..)?.strip_suffix(')')?;
     let mut head = stmt[..open].split_whitespace();
     let ret = parse_ty(head.next()?)?;
     let name = head.next()?;
-    if head.next().is_some() || !name.chars().all(|c| c.is_alphanumeric() || c == '_') {
+    if head.next().is_some() || !identifier(name) {
         return None;
     }
     let mut params = Vec::new();
-    for raw in split_params(&stmt[open + 1..close]) {
+    let mut pnames = Vec::new();
+    for raw in split_params(rest)? {
         let raw = raw.trim();
         if raw.is_empty() {
             continue;
@@ -142,24 +213,57 @@ fn parse_prototype(stmt: &str) -> Option<ActionSig> {
             Some((d, v)) => (d, Some(v.trim().to_string())),
             None => (raw, None),
         };
-        let ty = parse_ty(decl.split_whitespace().next()?)?;
+        let mut parts = decl.split_whitespace();
+        let ty = parse_ty(parts.next()?)?;
+        let pname = parts.next().unwrap_or("").to_string();
+        if (!pname.is_empty() && !identifier(&pname)) || parts.next().is_some() {
+            return None;
+        }
         params.push(ParamSig { ty, default });
+        pnames.push(pname);
     }
-    Some(ActionSig {
+    Some((
+        ActionSig {
+            name: name.to_string(),
+            ret,
+            params,
+        },
+        pnames,
+    ))
+}
+
+fn parse_constant(stmt: &str) -> Option<NwConstant> {
+    let (lhs, rhs) = stmt.split_once('=')?;
+    if rhs.trim().is_empty() {
+        return None;
+    }
+    let mut words = lhs.split_whitespace();
+    let first = words.next()?;
+    let ty_word = if first == "const" {
+        words.next()?
+    } else {
+        first
+    };
+    let ty = parse_ty(ty_word)?;
+    let name = words.next()?;
+    if words.next().is_some() || !identifier(name) || matches!(ty, Ty::Void | Ty::Action) {
+        return None;
+    }
+    Some(NwConstant {
+        ty,
         name: name.to_string(),
-        ret,
-        params,
+        value: rhs.trim().to_string(),
     })
 }
 
 /// Split on commas outside brackets and string literals.
-fn split_params(s: &str) -> Vec<&str> {
-    let (mut out, mut depth, mut in_str, mut start) = (Vec::new(), 0i32, false, 0);
+fn split_params(s: &str) -> Option<Vec<&str>> {
+    let (mut out, mut depth, mut in_str, mut start) = (Vec::new(), 0usize, false, 0);
     for (i, c) in s.char_indices() {
         match c {
             '"' => in_str = !in_str,
             '[' | '(' if !in_str => depth += 1,
-            ']' | ')' if !in_str => depth -= 1,
+            ']' | ')' if !in_str => depth = depth.checked_sub(1)?,
             ',' if !in_str && depth == 0 => {
                 out.push(&s[start..i]);
                 start = i + 1;
@@ -168,5 +272,43 @@ fn split_params(s: &str) -> Vec<&str> {
         }
     }
     out.push(&s[start..]);
-    out
+    (depth == 0 && !in_str).then_some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_and_values_preserve_routine_order() {
+        let table = ActionTable::from_nwscript(
+            r#"
+            #define ENGINE_STRUCTURE_0 effect
+            int TRUE = 1;
+            void First(string sText = "a,;/*", vector v = [1, 2, 3]);
+            const string TAG = "a; // (b)";
+            void ignored() { int local = 2; }
+            // int IgnoreMe();
+            effect Second(object target);
+        "#,
+        );
+        assert_eq!(table.len(), 2);
+        assert_eq!(table.find_by_name("Second").unwrap().0, 1);
+        assert_eq!(table.param_names(0).unwrap(), ["sText", "v"]);
+        assert_eq!(
+            table.get(0).unwrap().params[1].default.as_deref(),
+            Some("[1, 2, 3]")
+        );
+        assert_eq!(table.constants().len(), 2);
+        assert_eq!(table.constants()[0].name, "TRUE");
+        assert_eq!(table.constants()[1].value, r#""a; // (b)""#);
+    }
+
+    #[test]
+    fn malformed_and_ambiguous_declarations() {
+        let table = ActionTable::from_nwscript("int Bad)(; int Broken(]); void F(); void F();");
+        assert_eq!(table.len(), 2);
+        assert!(table.find_by_name("F").is_none());
+        assert!(ActionTable::new(vec![None]).param_names(0).is_none());
+    }
 }

@@ -2,7 +2,7 @@
 
 use crate::{Arg, Instruction};
 
-use crate::ast::Expr;
+use crate::ast::{Expr, UnaryOp};
 use crate::names::NameGen;
 use crate::split::SubRange;
 use crate::stack::Const;
@@ -31,7 +31,7 @@ pub enum GlobalsError {
 
 /// Recover typed global declarations from the SAVEBP/RESTOREBP globals sub.
 ///
-/// Simple `RSADDx; CONSTx; CPDOWNSP; MOVSP` inits become `Some(Expr::Const)`.
+/// Recover literals with optional numeric negation and a matching store.
 /// Failed init recovery still yields typed names with `init: None`.
 /// `Err` only when no `RSADDx` is recoverable at all.
 pub fn build_globals(
@@ -70,7 +70,7 @@ fn freeze(op: &str) -> bool {
     matches!(op, "SAVEBP" | "RESTOREBP" | "JSR")
 }
 
-fn ty_from_rsadd(op: &str) -> Option<Ty> {
+pub(crate) fn ty_from_rsadd(op: &str) -> Option<Ty> {
     Some(match op {
         "RSADDI" => Ty::Int,
         "RSADDF" => Ty::Float,
@@ -84,43 +84,51 @@ fn ty_from_rsadd(op: &str) -> Option<Ty> {
     })
 }
 
-/// `RSADDx; CONSTx; CPDOWNSP -8 4; MOVSP -4` → `Some(Expr::Const)`.
-fn simple_const_init(at_rsadd: &[Instruction], ty: Ty) -> Option<Expr> {
-    let const_ins = at_rsadd.get(1)?;
-    let cpdown = at_rsadd.get(2)?;
-    let movsp = at_rsadd.get(3)?;
-
-    let value = const_from_ins(const_ins)?;
+/// `RSADDx; CONSTx; [NEGx;] CPDOWNSP -8 4; MOVSP -4`.
+/// Keep the actual unary operation, including negation of zero.
+pub(crate) fn simple_const_init(at_rsadd: &[Instruction], ty: Ty) -> Option<Expr> {
+    let value = const_from_ins(at_rsadd.get(1)?)?;
     if const_ty(&value) != ty {
         return None;
     }
+    let op = at_rsadd.get(2)?;
+    // A second minus on an already negative literal would be emitted as
+    // the decrement token. Leave such expressions unresolved.
+    let negated = match (&value, op.op) {
+        (Const::Int(v), "NEGI") if *v >= 0 => true,
+        (Const::Float(v), "NEGF") if v.is_finite() && v.is_sign_positive() => true,
+        (_, "CPDOWNSP") => false,
+        _ => return None,
+    };
+    if negated && !op.args.is_empty() {
+        return None;
+    }
+    let store = 2 + usize::from(negated);
+    let cpdown = at_rsadd.get(store)?;
+    let movsp = at_rsadd.get(store + 1)?;
     if cpdown.op != "CPDOWNSP" || !args_i64(cpdown, &[-8, 4]) {
         return None;
     }
     if movsp.op != "MOVSP" || !args_i64(movsp, &[-4]) {
         return None;
     }
-    Some(Expr::Const(value))
+    let literal = Expr::Const(value);
+    Some(if negated {
+        Expr::Unary {
+            op: UnaryOp::Neg,
+            expr: Box::new(literal),
+        }
+    } else {
+        literal
+    })
 }
 
 fn const_from_ins(ins: &Instruction) -> Option<Const> {
-    match ins.op {
-        "CONSTI" => match ins.args.first() {
-            Some(Arg::Int(v)) => Some(Const::Int(*v as i32)),
-            _ => None,
-        },
-        "CONSTF" => match ins.args.first() {
-            Some(Arg::Float(v)) => Some(Const::Float(*v as f32)),
-            _ => None,
-        },
-        "CONSTS" => match ins.args.first() {
-            Some(Arg::Str(s)) => Some(Const::Str(s.clone())),
-            _ => None,
-        },
-        "CONSTO" => match ins.args.first() {
-            Some(Arg::Int(v)) => Some(Const::Object(*v as i32)),
-            _ => None,
-        },
+    match (ins.op, ins.args.as_slice()) {
+        ("CONSTI", [Arg::Int(v)]) => Some(Const::Int(i32::try_from(*v).ok()?)),
+        ("CONSTF", [Arg::Float(v)]) => Some(Const::Float(*v as f32)),
+        ("CONSTS", [Arg::Str(s)]) => Some(Const::Str(s.clone())),
+        ("CONSTO", [Arg::Int(v)]) => Some(Const::Object(i32::try_from(*v).ok()?)),
         _ => None,
     }
 }

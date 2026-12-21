@@ -8,6 +8,7 @@ mod cleanup;
 mod decode;
 mod emit;
 mod fallback;
+mod fingerprint;
 mod game;
 mod globals;
 mod names;
@@ -16,7 +17,7 @@ mod split;
 mod stack;
 mod ty;
 
-pub use actions::{ActionSig, ActionTable, ParamSig};
+pub use actions::{ActionSig, ActionTable, NwConstant, ParamSig};
 pub use ast::{BinOp, Block, ElseArm, Expr, Stmt, SwitchCase, UnaryOp};
 pub use build::{build_sub, BuildError};
 pub use cfg::{analyze, BlockEnd, Cfg};
@@ -24,6 +25,10 @@ pub use cleanup::{cleanup, VarTable};
 pub use decode::{read, sniff, write, Arg, Error as NcsError, Instruction, Ncs};
 pub use emit::{emit_program, format_float, EmitBody};
 pub use fallback::fallback_sub_body;
+pub use fingerprint::{
+    extract_global_sigs, fingerprint_ncs, hash_global_sigs, GlobalInit, GlobalSlotSig,
+    ProgramFingerprint, SubFingerprint,
+};
 pub use game::Game;
 pub use globals::{build_globals, GlobalTable, GlobalVar, GlobalsError};
 pub use names::{name_from_action, NameGen};
@@ -80,31 +85,77 @@ pub enum SubStatus {
     Fallback(String),
 }
 
-/// Never panics. Never returns Err.
-pub fn decompile(ncs: &crate::Ncs, game: Game, actions: &ActionTable) -> Decompiled {
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        decompile_inner(ncs, game, actions)
-    }))
-    .unwrap_or_else(|_| fallback_decompile(ncs, "decompiler panic"))
+/// Structured IR for one decompiled subroutine (AST + variable table or fallback).
+pub struct DecompiledSub {
+    pub id: SubId,
+    pub info: SubInfo,
+    pub body: EmitBody,
+    pub vars: Option<VarTable>,
 }
 
-fn decompile_inner(ncs: &crate::Ncs, game: Game, actions: &ActionTable) -> Decompiled {
+/// Structured intermediate representation of a decompiled NCS program.
+///
+/// Exposes the split layout, recovered globals, struct table, and per-subroutine
+/// ASTs so downstream reconstruction passes can analyze and transform scripts
+/// without re-parsing emitted text.
+pub struct DecompiledProgram {
+    pub program: SplitProgram,
+    pub globals: GlobalTable,
+    pub structs: StructTable,
+    pub subs: Vec<DecompiledSub>,
+    pub warnings: Vec<Warning>,
+    pub reports: Vec<SubReport>,
+    pub complete: bool,
+}
+
+impl DecompiledProgram {
+    /// Emit NWScript source text from this structured IR.
+    pub fn emit(&self) -> String {
+        let globals = self.program.globals.as_ref().map(|_| &self.globals);
+        emit::emit_parts(
+            &self.structs,
+            globals,
+            self.subs.iter().map(|s| (s.id, &s.info, &s.body)),
+        )
+    }
+}
+
+/// Decompile into the same intermediate representation used by [`decompile`].
+/// Missing layout information yields an error. Unsupported subroutines remain
+/// in the returned program as [`EmitBody::Fallback`] with a matching report.
+pub fn decompile_ir(
+    ncs: &Ncs,
+    game: Game,
+    actions: &ActionTable,
+) -> Result<DecompiledProgram, String> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        build_program(ncs, game, actions)
+    }))
+    .unwrap_or_else(|_| Err("decompiler panic".into()))
+}
+
+fn build_program(
+    ncs: &Ncs,
+    game: Game,
+    actions: &ActionTable,
+) -> Result<DecompiledProgram, String> {
     use std::collections::HashMap;
 
     if ncs.instructions.is_empty() {
-        return Decompiled {
-            source: "/* kq: empty NCS */\n".into(),
-            complete: false,
-            warnings: Vec::new(),
-            subs: Vec::new(),
-        };
+        return Err("empty NCS".into());
     }
+    let program = split(&ncs.instructions).map_err(|err| format!("split failed: {err:?}"))?;
 
-    let program = match split(&ncs.instructions) {
-        Ok(program) => program,
-        Err(err) => return fallback_decompile(ncs, &format!("split failed: {err:?}")),
-    };
-
+    // Each subroutine CFG currently allocates tables for the entire script.
+    // Refuse pathological RETN runs before they cause quadratic allocation.
+    if ncs
+        .instructions
+        .len()
+        .saturating_mul(program.users.len() + 2)
+        > 8_000_000
+    {
+        return Err("CFG analysis exceeds the instruction budget".into());
+    }
     let mut cfgs = HashMap::new();
     if let Some(globals) = &program.globals {
         cfgs.insert(
@@ -126,17 +177,16 @@ fn decompile_inner(ncs: &crate::Ncs, game: Game, actions: &ActionTable) -> Decom
     }
 
     let globals = match &program.globals {
-        Some(range) => match build_globals(&ncs.instructions, range, game) {
-            Ok(table) => table,
-            Err(err) => return fallback_decompile(ncs, &format!("globals failed: {err:?}")),
-        },
+        Some(range) => build_globals(&ncs.instructions, range, game)
+            .map_err(|err| format!("globals failed: {err:?}"))?,
         None => GlobalTable { vars: Vec::new() },
     };
-    let (protos, mut warnings) = infer_prototypes(&ncs.instructions, &program, &cfgs, actions);
+    let (protos, warnings) = infer_prototypes(&ncs.instructions, &program, &cfgs, actions);
 
-    let mut items = Vec::new();
+    let mut subs = Vec::new();
     let mut reports = Vec::new();
     let mut structs: Option<StructTable> = None;
+
     let mut ranges = program
         .users
         .iter()
@@ -150,6 +200,7 @@ fn decompile_inner(ncs: &crate::Ncs, game: Game, actions: &ActionTable) -> Decom
         _ => u16::MAX,
     });
     ranges.push((SubId::Main, &program.main));
+
     for (id, range) in ranges {
         let info = match protos.get(&id) {
             Some(info) => {
@@ -161,18 +212,7 @@ fn decompile_inner(ncs: &crate::Ncs, game: Game, actions: &ActionTable) -> Decom
             }
             None => synthetic_sub_info(id, range),
         };
-        let Some(cfg) = cfgs.get(&id) else {
-            push_fallback_sub(
-                &mut reports,
-                &mut items,
-                &ncs.instructions,
-                id,
-                range,
-                info,
-                "missing CFG".into(),
-            );
-            continue;
-        };
+        let cfg = cfgs.get(&id).ok_or("missing CFG")?;
         match build_sub(&ncs.instructions, &info, cfg, &globals, &protos, actions) {
             Ok((mut block, mut vars, sub_structs)) => {
                 cleanup::cleanup(&mut block, &mut vars);
@@ -186,64 +226,79 @@ fn decompile_inner(ncs: &crate::Ncs, game: Game, actions: &ActionTable) -> Decom
                     end: range.end_pos,
                     status: SubStatus::Ok,
                 });
-                items.push((id, info, emit::EmitBody::Built(block)));
+                subs.push(DecompiledSub {
+                    id,
+                    info,
+                    body: EmitBody::Built(block),
+                    vars: Some(vars),
+                });
             }
             Err(err) => {
-                push_fallback_sub(
-                    &mut reports,
-                    &mut items,
-                    &ncs.instructions,
+                let reason = format_build_error(&err);
+                let body =
+                    fallback::fallback_sub_body(&ncs.instructions, range.range.clone(), &reason);
+                reports.push(SubReport {
                     id,
-                    range,
+                    start: range.start_pos,
+                    end: range.end_pos,
+                    status: SubStatus::Fallback(reason),
+                });
+                subs.push(DecompiledSub {
+                    id,
                     info,
-                    format_build_error(&err),
-                );
+                    body: EmitBody::Fallback(body),
+                    vars: None,
+                });
             }
         }
     }
 
-    if items.is_empty() {
-        return fallback_decompile(ncs, "no functions emitted");
+    if subs.is_empty() {
+        return Err("no functions emitted".into());
     }
     let structs = structs.unwrap_or_default();
-    let globals_ref = program.globals.as_ref().map(|_| &globals);
-    let source = emit::emit_program(&structs, globals_ref, &items);
-    if source.is_empty() {
-        warnings.push(Warning {
-            sub: None,
-            pos: None,
-            severity: Severity::Warn,
-            msg: "no functions emitted".into(),
-        });
-        return fallback_decompile(ncs, "no functions emitted");
-    }
     let complete = reports.iter().all(|s| matches!(s.status, SubStatus::Ok))
         && warnings.iter().all(|w| w.severity != Severity::Error);
-    Decompiled {
-        source,
-        complete,
+
+    Ok(DecompiledProgram {
+        program,
+        globals,
+        structs,
+        subs,
         warnings,
-        subs: reports,
-    }
+        reports,
+        complete,
+    })
 }
 
-fn push_fallback_sub(
-    reports: &mut Vec<SubReport>,
-    items: &mut Vec<(SubId, SubInfo, emit::EmitBody)>,
-    ins: &[crate::Instruction],
-    id: SubId,
-    range: &SubRange,
-    info: SubInfo,
-    reason: String,
-) {
-    let body = fallback::fallback_sub_body(ins, range.range.clone(), &reason);
-    reports.push(SubReport {
-        id,
-        start: range.start_pos,
-        end: range.end_pos,
-        status: SubStatus::Fallback(reason),
-    });
-    items.push((id, info, emit::EmitBody::Fallback(body)));
+/// Never panics. Never returns Err.
+pub fn decompile(ncs: &crate::Ncs, game: Game, actions: &ActionTable) -> Decompiled {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        decompile_inner(ncs, game, actions)
+    }))
+    .unwrap_or_else(|_| fallback_decompile(ncs, "decompiler panic"))
+}
+
+fn decompile_inner(ncs: &crate::Ncs, game: Game, actions: &ActionTable) -> Decompiled {
+    if ncs.instructions.is_empty() {
+        return Decompiled {
+            source: "/* kq: empty NCS */\n".into(),
+            complete: false,
+            warnings: Vec::new(),
+            subs: Vec::new(),
+        };
+    }
+
+    let ir = match build_program(ncs, game, actions) {
+        Ok(ir) => ir,
+        Err(reason) => return fallback_decompile(ncs, &reason),
+    };
+    Decompiled {
+        source: ir.emit(),
+        complete: ir.complete,
+        warnings: ir.warnings,
+        subs: ir.reports,
+    }
 }
 
 fn format_build_error(err: &BuildError) -> String {
@@ -356,6 +411,26 @@ mod tests {
                 inst(25, "RETN", vec![]),
             ],
         }
+    }
+
+    #[test]
+    fn ir_text_and_fallback_agree() {
+        let actions = ActionTable::empty();
+        for ncs in [minimal_main_ncs(), ncs_broken_user_ok_main()] {
+            let ir = decompile_ir(&ncs, Game::K1, &actions).unwrap();
+            let text = decompile(&ncs, Game::K1, &actions);
+            assert_eq!(ir.emit(), text.source);
+            assert_eq!(ir.complete, text.complete);
+            assert_eq!(ir.subs.len(), text.subs.len());
+            for sub in ir.subs {
+                assert_eq!(sub.vars.is_some(), matches!(sub.body, EmitBody::Built(_)));
+            }
+        }
+        let mut ncs = minimal_main_ncs();
+        ncs.instructions.pop();
+        assert!(decompile_ir(&ncs, Game::K1, &actions).is_err());
+        ncs.instructions.clear();
+        assert!(decompile_ir(&ncs, Game::K1, &actions).is_err());
     }
 
     #[test]
