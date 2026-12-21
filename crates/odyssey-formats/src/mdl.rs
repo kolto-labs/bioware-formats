@@ -12,7 +12,9 @@ mod emitter;
 mod light;
 mod material;
 
-pub use animation::{Animation, AnimationEvent, AnimationTrack, Keyframe};
+pub use animation::{
+    Animation, AnimationEvent, AnimationTrack, Keyframe, TileAnimation, TileAnimationMesh,
+};
 pub use collision::{AabbEntry, AabbKind, AabbTileMesh};
 pub use emitter::{StaticEmitterController, StaticTileEmitter};
 pub use light::{StaticTileLight, TileFlare};
@@ -234,7 +236,66 @@ pub fn encode_animated_mesh(
     animations: &[Animation<'_>],
 ) -> Result<ModelBytes> {
     let mut model = encode_mesh(edition, name, texture, vertices, triangles, lightmap)?;
-    animation::append(&mut model, edition, name, animations)?;
+    let mesh_name = if name.eq_ignore_ascii_case("mesh") {
+        "geometry"
+    } else {
+        "mesh"
+    };
+    let mesh_tracks: Vec<_> = animations
+        .iter()
+        .map(|clip| {
+            [TileAnimationMesh {
+                node_name: mesh_name,
+                tracks: clip.mesh_tracks,
+            }]
+        })
+        .collect();
+    let clips: Vec<_> = animations
+        .iter()
+        .zip(&mesh_tracks)
+        .map(|(clip, meshes)| TileAnimation {
+            name: clip.name,
+            length: clip.length,
+            transition_time: clip.transition_time,
+            events: clip.events,
+            root_tracks: clip.root_tracks,
+            meshes,
+        })
+        .collect();
+    animation::append(
+        &mut model,
+        edition,
+        name,
+        [mesh_name].into_iter(),
+        2,
+        &clips,
+    )?;
+    Ok(model)
+}
+
+/// Encode a flat tile with animation on its root and named render meshes.
+pub fn encode_animated_tile(
+    edition: Edition,
+    name: &str,
+    meshes: &[StaticTileMesh<'_>],
+    collision: Option<&AabbTileMesh<'_>>,
+    lights: &[StaticTileLight<'_>],
+    emitters: &[StaticTileEmitter<'_>],
+    animations: &[TileAnimation<'_>],
+) -> Result<ModelBytes> {
+    let mut model =
+        encode_static_tile_with_emitters(edition, name, meshes, collision, lights, emitters)?;
+    let geometry_nodes =
+        (1 + meshes.len() + usize::from(collision.is_some()) + lights.len() + emitters.len())
+            as u32;
+    animation::append(
+        &mut model,
+        edition,
+        name,
+        meshes.iter().map(|mesh| mesh.node_name),
+        geometry_nodes,
+        animations,
+    )?;
     Ok(model)
 }
 
