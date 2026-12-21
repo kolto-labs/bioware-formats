@@ -15,12 +15,17 @@ pub struct Keyframe<const N: usize> {
     pub value: [f32; N],
 }
 
-/// Linear keys for transforms. Orientation values are unit quaternions in XYZW order.
+/// Transform keys for a model node.
 #[derive(Clone, Copy, Debug)]
 pub enum AnimationTrack<'a> {
     Position(&'a [Keyframe<3>]),
+    /// XYZ key value followed by the two XYZ control handles in file order.
+    PositionBezier(&'a [Keyframe<9>]),
+    /// Linear unit quaternions in XYZW order.
     Orientation(&'a [Keyframe<4>]),
     Scale(&'a [Keyframe<1>]),
+    /// The key value followed by the two control handles in file order.
+    ScaleBezier(&'a [Keyframe<3>]),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -159,9 +164,9 @@ fn write_node(
     let mut ordered = [None, None, None];
     for track in tracks {
         let kind = match track {
-            AnimationTrack::Position(_) => 0,
+            AnimationTrack::Position(_) | AnimationTrack::PositionBezier(_) => 0,
             AnimationTrack::Orientation(_) => 1,
-            AnimationTrack::Scale(_) => 2,
+            AnimationTrack::Scale(_) | AnimationTrack::ScaleBezier(_) => 2,
         };
         if ordered[kind].replace(*track).is_some() {
             return Err(invalid("duplicate animation track on one node"));
@@ -172,16 +177,22 @@ fn write_node(
     for (i, track) in ordered.into_iter().flatten().enumerate() {
         let at = table + 16 * i;
         match track {
-            AnimationTrack::Position(keys) => write_track(mdl, at, data, 8, keys, length)?,
+            AnimationTrack::Position(keys) => write_track(mdl, at, data, 8, keys, length, false)?,
+            AnimationTrack::PositionBezier(keys) => {
+                write_track(mdl, at, data, 8, keys, length, true)?
+            }
             AnimationTrack::Orientation(keys) => {
                 if keys.iter().any(|key| {
                     (key.value.iter().map(|value| value * value).sum::<f32>() - 1.).abs() > 0.001
                 }) {
                     return Err(invalid("orientation keys must be unit quaternions"));
                 }
-                write_track(mdl, at, data, 20, keys, length)?;
+                write_track(mdl, at, data, 20, keys, length, false)?;
             }
-            AnimationTrack::Scale(keys) => write_track(mdl, at, data, 36, keys, length)?,
+            AnimationTrack::Scale(keys) => write_track(mdl, at, data, 36, keys, length, false)?,
+            AnimationTrack::ScaleBezier(keys) => {
+                write_track(mdl, at, data, 36, keys, length, true)?
+            }
         }
     }
     array(mdl, node + 56, relative(table), tracks.len());
@@ -197,6 +208,7 @@ fn write_track<const N: usize>(
     kind: u32,
     keys: &[Keyframe<N>],
     length: f32,
+    bezier: bool,
 ) -> Result<()> {
     if keys.is_empty() || keys.len() > MAX_KEYS {
         return Err(invalid("animation track has an invalid number of keys"));
@@ -232,7 +244,11 @@ fn write_track<const N: usize>(
     short(mdl, at + 6, keys.len() as u16);
     short(mdl, at + 8, key_index as u16);
     short(mdl, at + 10, value_index as u16);
-    mdl[at + 12] = N as u8;
+    mdl[at + 12] = if bezier {
+        (N as u8 / 3) | 0x10
+    } else {
+        N as u8
+    };
     Ok(())
 }
 
