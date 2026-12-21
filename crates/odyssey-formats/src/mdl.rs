@@ -8,10 +8,12 @@ use std::io::{Error, ErrorKind, Result};
 
 mod animation;
 mod collision;
+mod light;
 mod material;
 
 pub use animation::{Animation, AnimationEvent, AnimationTrack, Keyframe};
 pub use collision::{AabbEntry, AabbKind, AabbTileMesh};
+pub use light::{StaticTileLight, TileFlare};
 pub use material::{replace_pc_model_material, MaterialSlot};
 
 const K1_MODEL_LAYOUT: [u32; 2] = [4_273_776, 4_216_096];
@@ -278,7 +280,7 @@ pub fn encode_static_tile(
     name: &str,
     meshes: &[StaticTileMesh<'_>],
 ) -> Result<ModelBytes> {
-    encode_tile(edition, name, meshes, None)
+    encode_static_tile_with_lights(edition, name, meshes, None, &[])
 }
 
 /// Encode a tile with one non-rendering AABB mesh after its visible meshes.
@@ -289,14 +291,17 @@ pub fn encode_static_tile_with_aabb(
     meshes: &[StaticTileMesh<'_>],
     collision: &AabbTileMesh<'_>,
 ) -> Result<ModelBytes> {
-    encode_tile(edition, name, meshes, Some(collision))
+    encode_static_tile_with_lights(edition, name, meshes, Some(collision), &[])
 }
 
-fn encode_tile(
+/// Encode a static tile with render meshes, an optional AABB mesh, and static lights.
+/// Children are emitted in that order. A light-only tile has no MDX vertex data.
+pub fn encode_static_tile_with_lights(
     edition: Edition,
     name: &str,
     meshes: &[StaticTileMesh<'_>],
     collision: Option<&AabbTileMesh<'_>>,
+    lights: &[StaticTileLight<'_>],
 ) -> Result<ModelBytes> {
     let render_count = meshes.len();
     let collision_mesh = collision.map(|mesh| StaticTileMesh {
@@ -307,10 +312,11 @@ fn encode_tile(
         lightmap: None,
     });
     let meshes = meshes.iter().chain(collision_mesh.iter());
-    let node_count = render_count + usize::from(collision.is_some());
+    let mesh_count = render_count + usize::from(collision.is_some());
+    let node_count = mesh_count + lights.len();
     if !resref(name) || node_count == 0 || node_count > u16::MAX as usize {
         return Err(invalid(
-            "expected a valid tile name and one or more mesh nodes",
+            "expected a valid tile name and one or more child nodes",
         ));
     }
     let mut names = std::collections::HashSet::from([name.to_ascii_lowercase()]);
@@ -328,6 +334,12 @@ fn encode_tile(
             aabb.validate()?;
         }
     }
+    for light in lights {
+        if !resref(light.node_name) || !names.insert(light.node_name.to_ascii_lowercase()) {
+            return Err(invalid("tile node names must be valid and distinct"));
+        }
+        light.validate()?;
+    }
     let names_end = 196 + 4 * (node_count + 1);
     let root = names_end
         + name.len()
@@ -335,6 +347,10 @@ fn encode_tile(
         + meshes
             .clone()
             .map(|mesh| mesh.node_name.len() + 1)
+            .sum::<usize>()
+        + lights
+            .iter()
+            .map(|light| light.node_name.len() + 1)
             .sum::<usize>();
     let first_child = root + 80 + 4 * node_count;
 
@@ -350,6 +366,11 @@ fn encode_tile(
         mdx_size = mdx_size
             .checked_add((mesh.vertices.len() + 1) * mesh_stride(mesh.lightmap, aabb.is_some()))
             .ok_or_else(|| invalid("MDX size exceeds format limits"))?;
+    }
+    for light in lights {
+        mdl_size = mdl_size
+            .checked_add(light.block_size())
+            .ok_or_else(|| invalid("MDL size exceeds format limits"))?;
     }
     let mdl_len = u32::try_from(mdl_size).map_err(|_| invalid("MDL size exceeds format limits"))?;
     let mdx_len = u32::try_from(mdx_size).map_err(|_| invalid("MDX size exceeds format limits"))?;
@@ -378,6 +399,7 @@ fn encode_tile(
     let mut name_offset = names_end;
     for (i, node_name) in std::iter::once(name)
         .chain(meshes.clone().map(|mesh| mesh.node_name))
+        .chain(lights.iter().map(|light| light.node_name))
         .enumerate()
     {
         word(out, 196 + 4 * i, name_offset as u32);
@@ -406,6 +428,21 @@ fn encode_tile(
             max[axis] = max[axis].max(mesh_max[axis]);
         }
         child += mesh_block_size(mesh_size, input) + aabb.map_or(0, AabbTileMesh::section_size);
+    }
+    for (i, light) in lights.iter().enumerate() {
+        let index = mesh_count + i;
+        word(out, root + 80 + 4 * index, child as u32);
+        short(out, child, 0x03);
+        short(out, child + 2, (index + 1) as u16);
+        short(out, child + 4, (index + 1) as u16);
+        word(out, child + 12, root as u32);
+        floats(out, child + 28, &[1.]);
+        light.write(out, child);
+        child += light.block_size();
+    }
+    if mesh_count == 0 {
+        min = [0.; 3];
+        max = [0.; 3];
     }
     let center = std::array::from_fn(|i| (f64::from(min[i]) + f64::from(max[i])) * 0.5);
     let radius = meshes.clone().try_fold(0.0_f32, |radius, mesh| {
