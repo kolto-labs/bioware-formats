@@ -15,8 +15,8 @@ mod material;
 
 pub use animation::{
     decode_packed_orientation, Animation, AnimationEvent, AnimationTrack, Keyframe,
-    PackedOrientationKey, TileAnimation, TileAnimationMesh, TileAnimationNode,
-    TileHierarchyAnimation, TileNodeTrack,
+    LightScalarProperty, PackedOrientationKey, TileAnimation, TileAnimationMesh, TileAnimationNode,
+    TileHierarchyAnimation, TileLightTrack, TileNodeTrack,
 };
 pub use collision::{AabbEntry, AabbKind, AabbTileMesh};
 pub use emitter::{StaticEmitterController, StaticTileEmitter};
@@ -414,7 +414,8 @@ pub fn encode_static_tile_hierarchy(
 
 /// Append clips to the tile's node hierarchy without baking the static transforms.
 /// The AABB node stays static. Other nodes can receive transform tracks, and
-/// emitter nodes also accept birth-rate tracks and meshes accept material tracks.
+/// emitter nodes accept birth-rate tracks, meshes accept material tracks, and lights
+/// accept color and scalar lighting tracks.
 #[allow(clippy::too_many_arguments)]
 pub fn encode_animated_tile_hierarchy(
     edition: Edition,
@@ -432,7 +433,8 @@ pub fn encode_animated_tile_hierarchy(
     if collision.is_some() {
         names[1 + meshes.len()] = "";
     }
-    let emitter_start = 1 + meshes.len() + usize::from(collision.is_some()) + lights.len();
+    let light_start = 1 + meshes.len() + usize::from(collision.is_some());
+    let emitter_start = light_start + lights.len();
     animation::append_hierarchy(
         &mut model,
         edition,
@@ -440,6 +442,7 @@ pub fn encode_animated_tile_hierarchy(
         &layout.parents,
         names.len() as u32,
         1..1 + meshes.len(),
+        light_start..emitter_start,
         emitter_start..emitter_start + emitters.len(),
         animations,
     )?;
