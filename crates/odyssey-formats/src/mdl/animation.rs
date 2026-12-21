@@ -109,8 +109,12 @@ pub enum TileNodeTrack<'a> {
     PackedOrientation(&'a [PackedOrientationKey]),
     /// Opacity of a render mesh.
     MeshAlpha(&'a [Keyframe<1>]),
+    /// Opacity followed by its two scalar control handles in file order.
+    MeshAlphaBezier(&'a [Keyframe<3>]),
     /// RGB self-illumination of a render mesh.
     MeshSelfIllumination(&'a [Keyframe<3>]),
+    /// RGB self-illumination followed by its two RGB control handles in file order.
+    MeshSelfIlluminationBezier(&'a [Keyframe<9>]),
     /// Non-negative particle births per second on an emitter node.
     EmitterBirthRate(&'a [Keyframe<1>]),
 }
@@ -257,7 +261,10 @@ pub(super) fn append_hierarchy(
                 && target.tracks.iter().any(|track| {
                     matches!(
                         track,
-                        TileNodeTrack::MeshAlpha(_) | TileNodeTrack::MeshSelfIllumination(_)
+                        TileNodeTrack::MeshAlpha(_)
+                            | TileNodeTrack::MeshAlphaBezier(_)
+                            | TileNodeTrack::MeshSelfIllumination(_)
+                            | TileNodeTrack::MeshSelfIlluminationBezier(_)
                     )
                 })
             {
@@ -409,8 +416,9 @@ fn write_node(
                 2
             }
             TileNodeTrack::EmitterBirthRate(_) => 3,
-            TileNodeTrack::MeshSelfIllumination(_) => 4,
-            TileNodeTrack::MeshAlpha(_) => 5,
+            TileNodeTrack::MeshSelfIllumination(_)
+            | TileNodeTrack::MeshSelfIlluminationBezier(_) => 4,
+            TileNodeTrack::MeshAlpha(_) | TileNodeTrack::MeshAlphaBezier(_) => 5,
         };
         if ordered[kind].replace(*track).is_some() {
             return Err(invalid("duplicate animation track on one node"));
@@ -456,6 +464,12 @@ fn write_node(
             }
             TileNodeTrack::MeshSelfIllumination(keys) => {
                 write_track(mdl, at, data, 100, keys, length, false)?;
+            }
+            TileNodeTrack::MeshSelfIlluminationBezier(keys) => {
+                write_track(mdl, at, data, 100, keys, length, true)?;
+            }
+            TileNodeTrack::MeshAlphaBezier(keys) => {
+                write_track(mdl, at, data, 132, keys, length, true)?;
             }
             TileNodeTrack::MeshAlpha(keys) => {
                 write_track(mdl, at, data, 132, keys, length, false)?;
