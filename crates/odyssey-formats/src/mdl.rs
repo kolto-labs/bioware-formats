@@ -492,7 +492,7 @@ pub fn encode_static_tile_hierarchy(
         &[],
         &[],
         &[],
-        &[],
+        TileMeshProperties::default(),
     )
     .map(|(model, _, _)| model)
 }
@@ -640,7 +640,7 @@ pub fn encode_animated_tile_hierarchy_with_lightsabers(
     lightsabers: &[LightsaberMesh<'_>],
     references: &[TileReference<'_>],
 ) -> Result<ModelBytes> {
-    encode_animated_tile_hierarchy_with_mesh_transforms(
+    encode_animated_tile_hierarchy_with_mesh_properties(
         edition,
         name,
         meshes,
@@ -653,13 +653,27 @@ pub fn encode_animated_tile_hierarchy_with_lightsabers(
         skins,
         lightsabers,
         references,
-        &[],
+        TileMeshProperties::default(),
     )
 }
 
-/// Encode local render-mesh transforms alongside the existing tile node types.
+/// Optional render-mesh data. Empty slices use the default pose and face material 1.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct TileMeshProperties<'a> {
+    pub transforms: &'a [TileMeshTransform],
+    pub face_materials: &'a [TileFaceMaterials<'a>],
+}
+
+/// Materials in triangle order for one render mesh.
+#[derive(Clone, Copy, Debug)]
+pub struct TileFaceMaterials<'a> {
+    pub mesh_index: usize,
+    pub materials: &'a [u32],
+}
+
+/// Encode local transforms and per-face materials alongside the existing tile node types.
 #[allow(clippy::too_many_arguments)]
-pub fn encode_animated_tile_hierarchy_with_mesh_transforms(
+pub fn encode_animated_tile_hierarchy_with_mesh_properties(
     edition: Edition,
     name: &str,
     meshes: &[StaticTileMesh<'_>],
@@ -672,7 +686,7 @@ pub fn encode_animated_tile_hierarchy_with_mesh_transforms(
     skins: &[SkinMesh<'_>],
     lightsabers: &[LightsaberMesh<'_>],
     references: &[TileReference<'_>],
-    mesh_transforms: &[TileMeshTransform],
+    properties: TileMeshProperties<'_>,
 ) -> Result<ModelBytes> {
     let (mut model, mut names, layout) = encode_tile_hierarchy(
         edition,
@@ -686,7 +700,7 @@ pub fn encode_animated_tile_hierarchy_with_mesh_transforms(
         skins,
         lightsabers,
         references,
-        mesh_transforms,
+        properties,
     )?;
     if !lightsabers.is_empty() {
         model.mdl[MDL_PREAMBLE + 80] = ModelClassification::Lightsaber as u8;
@@ -723,17 +737,32 @@ fn encode_tile_hierarchy<'a>(
     skins: &[SkinMesh<'_>],
     lightsabers: &[LightsaberMesh<'_>],
     references: &[TileReference<'a>],
-    mesh_transforms: &[TileMeshTransform],
+    properties: TileMeshProperties<'_>,
 ) -> Result<(ModelBytes, Vec<&'a str>, hierarchy::Layout)> {
     let render_count = meshes.len();
     let mut poses = vec![None; render_count + usize::from(collision.is_some())];
-    for &transform in mesh_transforms {
+    for &transform in properties.transforms {
         let slot = poses
             .get_mut(transform.mesh_index)
             .filter(|_| transform.mesh_index < render_count)
             .ok_or_else(|| invalid("transform index outside render meshes"))?;
         if slot.replace(transform).is_some() {
             return Err(invalid("duplicate render mesh transform"));
+        }
+    }
+    let mut materials_by_mesh = vec![None; poses.len()];
+    for &face_materials in properties.face_materials {
+        let mesh = meshes
+            .get(face_materials.mesh_index)
+            .ok_or_else(|| invalid("face material index outside render meshes"))?;
+        if face_materials.materials.len() != mesh.triangles.len() {
+            return Err(invalid("expected one material per render triangle"));
+        }
+        if materials_by_mesh[face_materials.mesh_index]
+            .replace(face_materials.materials)
+            .is_some()
+        {
+            return Err(invalid("duplicate face material table"));
         }
     }
     let mut prepared = Vec::with_capacity(skins.len());
@@ -980,7 +1009,7 @@ fn encode_tile_hierarchy<'a>(
             mesh_ptr,
             mesh_size,
             input,
-            extension,
+            (extension, materials_by_mesh[index]),
         )?;
         for axis in 0..3 {
             min[axis] = min[axis].min(mesh_min[axis]);
@@ -1031,7 +1060,7 @@ fn encode_tile_hierarchy<'a>(
         child += hierarchy::group_size();
     }
     layout.write_links(out, &offsets);
-    let has_node_transforms = !hierarchy.groups.is_empty() || !mesh_transforms.is_empty();
+    let has_node_transforms = !hierarchy.groups.is_empty() || !properties.transforms.is_empty();
     if has_node_transforms && mesh_count != 0 {
         min = [f32::INFINITY; 3];
         max = [f32::NEG_INFINITY; 3];
@@ -1170,7 +1199,7 @@ fn encode_mesh_block(
     mesh_ptr: [u32; 2],
     mesh_size: usize,
     input: &StaticTileMesh<'_>,
-    extension: MeshExtension<'_>,
+    (extension, materials): (MeshExtension<'_>, Option<&[u32]>),
 ) -> Result<([f32; 3], [f32; 3])> {
     let collision = match extension {
         MeshExtension::Aabb(aabb) => Some(aabb),
@@ -1341,7 +1370,10 @@ fn encode_mesh_block(
         word(
             out,
             record + 16,
-            collision.map_or(1, |mesh| mesh.surfaces[i]),
+            collision.map_or_else(
+                || materials.map_or(1, |ids| ids[i]),
+                |mesh| mesh.surfaces[i],
+            ),
         );
         for edge in 0..3 {
             let from = face[edge];
