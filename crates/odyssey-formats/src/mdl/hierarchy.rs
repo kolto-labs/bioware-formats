@@ -14,6 +14,17 @@ pub struct TileGroup<'a> {
     pub orientation: [f32; 4],
 }
 
+/// A static Odyssey reference node that attaches another model at this transform.
+#[derive(Clone, Copy, Debug)]
+pub struct TileReference<'a> {
+    pub node_name: &'a str,
+    pub model: &'a str,
+    pub reattachable: i32,
+    pub position: [f32; 3],
+    /// Unit quaternion in XYZW order.
+    pub orientation: [f32; 4],
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct TileParent<'a> {
     pub node: &'a str,
@@ -61,7 +72,7 @@ impl Layout {
         let mut local = vec![Transform::IDENTITY; names.len()];
         for (id, group) in (first_group..).zip(hierarchy.groups) {
             parents[id] = parent_id(group.parent)?;
-            local[id] = Transform::new(group)?;
+            local[id] = Transform::new(group.position, group.orientation)?;
         }
         let mut children = vec![Vec::new(); names.len()];
         for (node, &parent) in parents.iter().enumerate().skip(1) {
@@ -117,27 +128,73 @@ impl Layout {
     }
 }
 
+const NODE_HEADER: usize = 80;
+const REFERENCE_PAYLOAD: usize = 36;
+
 pub(super) fn group_size() -> usize {
-    80 + static_controller_size(&[0.; 3]) + static_controller_size(&[0.; 4])
+    NODE_HEADER + static_controller_size(&[0.; 3]) + static_controller_size(&[0.; 4])
+}
+
+pub(super) fn reference_size() -> usize {
+    group_size() + REFERENCE_PAYLOAD
 }
 
 pub(super) fn write_group(out: &mut [u8], at: usize, id: u16, group: &TileGroup<'_>) {
     short(out, at, 1);
+    write_transform(
+        out,
+        at,
+        id,
+        at + NODE_HEADER,
+        &group.position,
+        &group.orientation,
+    );
+}
+
+impl TileReference<'_> {
+    pub(super) fn validate(&self) -> Result<()> {
+        if !self.model.is_empty() && !super::resref(self.model) {
+            return Err(invalid("invalid attached model ResRef"));
+        }
+        Transform::new(self.position, self.orientation)?;
+        Ok(())
+    }
+
+    pub(super) fn write(&self, out: &mut [u8], at: usize, id: u16) {
+        short(out, at, 0x11);
+        let name_at = at + NODE_HEADER;
+        out[name_at..name_at + self.model.len()].copy_from_slice(self.model.as_bytes());
+        word(out, name_at + 32, self.reattachable as u32);
+        write_transform(
+            out,
+            at,
+            id,
+            name_at + REFERENCE_PAYLOAD,
+            &self.position,
+            &self.orientation,
+        );
+    }
+}
+
+fn write_transform(
+    out: &mut [u8],
+    at: usize,
+    id: u16,
+    controllers: usize,
+    position: &[f32; 3],
+    orientation: &[f32; 4],
+) {
     short(out, at + 2, id);
     short(out, at + 4, id);
-    floats(out, at + 16, &group.position);
-    let [x, y, z, w] = group.orientation;
+    floats(out, at + 16, position);
+    let [x, y, z, w] = *orientation;
     floats(out, at + 28, &[w, x, y, z]);
     write_static_controllers(
         out,
         at,
-        at + 80,
+        controllers,
         2,
-        [
-            (8, group.position.as_slice()),
-            (20, group.orientation.as_slice()),
-        ]
-        .into_iter(),
+        [(8, position.as_slice()), (20, orientation.as_slice())].into_iter(),
     );
 }
 
@@ -153,16 +210,16 @@ impl Transform {
         rotation: [0., 0., 0., 1.],
     };
 
-    fn new(group: &TileGroup<'_>) -> Result<Self> {
-        let position = group.position.map(f64::from);
-        let rotation = group.orientation.map(f64::from);
+    fn new(position: [f32; 3], orientation: [f32; 4]) -> Result<Self> {
+        let position = position.map(f64::from);
+        let rotation = orientation.map(f64::from);
         let length = rotation.iter().map(|x| x * x).sum::<f64>();
         if position.iter().any(|v| !v.is_finite())
             || !length.is_finite()
             || (length - 1.).abs() > 0.001
         {
             return Err(invalid(
-                "dummy group requires a finite position and unit quaternion",
+                "tile node requires a finite position and unit quaternion",
             ));
         }
         Ok(Self { position, rotation })
@@ -209,6 +266,63 @@ fn cross([a, b, c]: [f64; 3], [x, y, z]: [f64; 3]) -> [f64; 3] {
 mod tests {
     use super::*;
     use crate::mdl::{encode_static_tile_hierarchy, Edition, StaticTileMesh, Vertex};
+
+    #[test]
+    fn reference_nodes_use_native_payload_and_link_to_groups() {
+        use crate::mdl::encode_animated_tile_hierarchy_with_references;
+
+        let group = TileGroup {
+            name: "pivot",
+            parent: "room",
+            position: [0.; 3],
+            orientation: [0., 0., 0., 1.],
+        };
+        let attachment = TileParent {
+            node: "attachment",
+            parent: "pivot",
+        };
+        let hierarchy = TileHierarchy {
+            groups: &[group],
+            attachments: &[attachment],
+        };
+        let reference = TileReference {
+            node_name: "attachment",
+            model: "Accessory",
+            reattachable: 1,
+            position: [1., 2., 3.],
+            orientation: [0., 1., 0., 0.],
+        };
+        for edition in [Edition::K1, Edition::K2] {
+            let model = encode_animated_tile_hierarchy_with_references(
+                edition,
+                "room",
+                &[],
+                None,
+                &[],
+                &[],
+                hierarchy,
+                &[],
+                &[],
+                &[],
+                &[reference],
+            )
+            .unwrap();
+            let geom = &model.mdl[12..];
+            let read_word =
+                |offset| u32::from_le_bytes(geom[offset..offset + 4].try_into().unwrap()) as usize;
+            let root = read_word(40);
+            let group = read_word(read_word(root + 44));
+            let node = read_word(read_word(group + 44));
+            assert_eq!(read_word(root + 48), 1);
+            assert_eq!(read_word(group + 48), 1);
+            assert_eq!(read_word(node + 12), group);
+            assert_eq!(&geom[node..node + 2], &0x11u16.to_le_bytes());
+            assert_eq!(&geom[node + 80..node + 90], b"Accessory\0");
+            assert_eq!(read_word(node + 112), 1);
+            assert_eq!(read_word(node + 56), node + 116);
+            assert!(model.mdx.is_empty());
+        }
+    }
 
     #[test]
     fn nested_parents_keep_local_mesh_bytes_and_transform_model_bounds() {
