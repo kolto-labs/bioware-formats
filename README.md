@@ -138,6 +138,14 @@ embedded TXI text. Callers provide the encoded pixels for each level.
 `Texture::decode_mip` decodes BC1 and BC3 levels to RGBA pixels. The API also
 works through `kotor_formats::tpc`.
 
+Use `Cubemap::parse` and `Cubemap::to_bytes` for native BC1 or BC3 cubemaps.
+Each of the six faces has its own mip chain. Face indices follow the order
+stored in the TPC. `decode_face_mip(face, level)` decodes one face level to
+RGBA in its stored orientation. If you are displaying the faces in an
+engine or exporting them to another format, apply that format's face
+orientation at that boundary. The TPC writer keeps the native order, alpha
+test, reserved header bytes and embedded TXI.
+
 Use `odyssey_formats::dds` to interchange single-layer BC1 or BC3 levels with
 tools that read legacy DXT1 or DXT5 DDS. It copies the compressed blocks in
 mip order. TXI and the TPC alpha-test value stay with the source texture.
