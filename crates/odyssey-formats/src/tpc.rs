@@ -1,4 +1,4 @@
-//! Single-layer Odyssey TPC textures with native mip data and embedded TXI.
+//! Odyssey 2D and cubemap textures with native mip data and embedded TXI.
 //! Mip levels are ordered from largest to smallest. The codec preserves their
 //! bytes and does not change the channel order, orientation, or compression.
 
@@ -122,48 +122,185 @@ impl Texture {
         }
     }
 
-    /// Read a 2D texture. Cubemap encodings and animated frame layouts are unsupported.
+    /// Read a single 2D texture. Use [Cubemap::parse] for six-face textures.
     pub fn parse(bytes: &[u8]) -> Result<Self, TpcError> {
-        if bytes.len() < HEADER_SIZE {
-            return Err(TpcError("truncated TPC header"));
-        }
-        let (header, mut payload) = bytes.split_at(HEADER_SIZE);
-        let compressed_len = u32::from_le_bytes(header[..4].try_into().unwrap());
-        let mut texture = Self {
-            width: u16::from_le_bytes(header[8..10].try_into().unwrap()),
-            height: u16::from_le_bytes(header[10..12].try_into().unwrap()),
-            format: PixelFormat::from_header(header[12], compressed_len)?,
-            alpha_test: f32::from_le_bytes(header[4..8].try_into().unwrap()),
-            levels: Vec::new(),
-            txi: Vec::new(),
-            reserved: header[14..].try_into().unwrap(),
-        };
-
-        let sizes = texture.level_sizes(usize::from(header[13]))?;
-        if texture.format.is_compressed() && u32::try_from(sizes[0]) != Ok(compressed_len) {
-            return Err(TpcError(
-                "compressed base level size does not match TPC header",
-            ));
-        }
-        for size in sizes {
-            if payload.len() < size {
-                return Err(TpcError("truncated TPC mip data"));
-            }
-            let (level, rest) = payload.split_at(size);
-            texture.levels.push(level.to_vec());
-            payload = rest;
-        }
-        validate_txi(payload)?;
-        texture.txi = payload.to_vec();
-        Ok(texture)
+        let (header, compressed_len, payload) = Header::read(bytes)?;
+        validate_2d_shape(header.width, header.height)?;
+        let sizes = level_sizes(header.format, header.width, header.height, header.mip_count)?;
+        header.check_compressed_len(compressed_len, sizes[0])?;
+        let (levels, txi) = read_chain(payload, &sizes)?;
+        validate_txi(txi)?;
+        Ok(Self {
+            width: header.width,
+            height: header.height,
+            format: header.format,
+            alpha_test: header.alpha_test,
+            levels,
+            txi: txi.to_vec(),
+            reserved: header.reserved,
+        })
     }
 
     /// Encode the texture after validating its level sizes and TXI layout.
     pub fn to_bytes(&self) -> Result<Vec<u8>, TpcError> {
-        let sizes = self.level_sizes(self.levels.len())?;
-        validate_txi(&self.txi)?;
-        if self.levels.iter().map(Vec::len).ne(sizes.iter().copied()) {
-            return Err(TpcError("TPC mip data size does not match its dimensions"));
+        validate_2d_shape(self.width, self.height)?;
+        let header = Header {
+            width: self.width,
+            height: self.height,
+            format: self.format,
+            alpha_test: self.alpha_test,
+            mip_count: self.levels.len(),
+            reserved: self.reserved,
+        };
+        header.encode(self.height, std::slice::from_ref(&self.levels), &self.txi)
+    }
+
+    /// Decode a selected mip without mutating its stored data or flipping its rows.
+    pub fn decode_mip(&self, level: usize) -> Result<DecodedMip<'_>, TpcError> {
+        decode_mip(&self.levels, level, self.format, self.width, self.height)
+    }
+}
+
+/// Six square faces stored in native Odyssey order, each with its own mip chain.
+///
+/// Face indices refer to the order in the TPC file. A renderer or image exporter
+/// can transform the faces for its own coordinate convention. Serialization
+/// preserves the native blocks, reserved header bytes and original TXI.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Cubemap {
+    pub side: u16,
+    pub format: PixelFormat,
+    pub alpha_test: f32,
+    pub faces: [Vec<Vec<u8>>; 6],
+    pub txi: Vec<u8>,
+    reserved: [u8; RESERVED_SIZE],
+}
+
+impl Cubemap {
+    /// Create an authored cubemap from six complete BC1 or BC3 mip chains.
+    pub fn new(side: u16, format: PixelFormat, faces: [Vec<Vec<u8>>; 6]) -> Self {
+        Self {
+            side,
+            format,
+            alpha_test: 1.0,
+            faces,
+            txi: Vec::new(),
+            reserved: [0; RESERVED_SIZE],
+        }
+    }
+
+    /// Read face-major native blocks, without applying image orientation changes.
+    pub fn parse(bytes: &[u8]) -> Result<Self, TpcError> {
+        let (header, compressed_len, mut payload) = Header::read(bytes)?;
+        if header.width.checked_mul(6) != Some(header.height) || !header.format.is_compressed() {
+            return Err(TpcError("expected a square-face BC1 or BC3 TPC cubemap"));
+        }
+        let sizes = level_sizes(header.format, header.width, header.width, header.mip_count)?;
+        header.check_compressed_len(compressed_len, sizes[0])?;
+        let mut faces: [Vec<Vec<u8>>; 6] = Default::default();
+        for face in &mut faces {
+            let (levels, rest) = read_chain(payload, &sizes)?;
+            *face = levels;
+            payload = rest;
+        }
+        validate_txi(payload)?;
+        Ok(Self {
+            side: header.width,
+            format: header.format,
+            alpha_test: header.alpha_test,
+            faces,
+            txi: payload.to_vec(),
+            reserved: header.reserved,
+        })
+    }
+
+    /// Encode the six faces in native order. Every face must have the same mip count.
+    pub fn to_bytes(&self) -> Result<Vec<u8>, TpcError> {
+        if !self.format.is_compressed() {
+            return Err(TpcError("expected a square-face BC1 or BC3 TPC cubemap"));
+        }
+        let height = self
+            .side
+            .checked_mul(6)
+            .ok_or(TpcError("TPC cubemap is too tall"))?;
+        let header = Header {
+            width: self.side,
+            height,
+            format: self.format,
+            alpha_test: self.alpha_test,
+            mip_count: self.faces[0].len(),
+            reserved: self.reserved,
+        };
+        header.encode(self.side, &self.faces, &self.txi)
+    }
+
+    /// Decode one mip of a native face, without rotating, swapping or flipping it.
+    pub fn decode_face_mip(&self, face: usize, level: usize) -> Result<DecodedMip<'_>, TpcError> {
+        let chain = self
+            .faces
+            .get(face)
+            .ok_or(TpcError("TPC cubemap face does not exist"))?;
+        decode_mip(chain, level, self.format, self.side, self.side)
+    }
+}
+
+struct Header {
+    width: u16,
+    height: u16,
+    format: PixelFormat,
+    alpha_test: f32,
+    mip_count: usize,
+    reserved: [u8; RESERVED_SIZE],
+}
+
+impl Header {
+    fn read(bytes: &[u8]) -> Result<(Self, u32, &[u8]), TpcError> {
+        if bytes.len() < HEADER_SIZE {
+            return Err(TpcError("truncated TPC header"));
+        }
+        let (header, payload) = bytes.split_at(HEADER_SIZE);
+        let compressed_len = u32::from_le_bytes(header[..4].try_into().unwrap());
+        let header = Self {
+            width: u16::from_le_bytes(header[8..10].try_into().unwrap()),
+            height: u16::from_le_bytes(header[10..12].try_into().unwrap()),
+            format: PixelFormat::from_header(header[12], compressed_len)?,
+            alpha_test: f32::from_le_bytes(header[4..8].try_into().unwrap()),
+            mip_count: usize::from(header[13]),
+            reserved: header[14..].try_into().unwrap(),
+        };
+        header.validate()?;
+        Ok((header, compressed_len, payload))
+    }
+
+    fn validate(&self) -> Result<(), TpcError> {
+        if self.width == 0 || self.height == 0 || !self.alpha_test.is_finite() {
+            return Err(TpcError("invalid TPC dimensions or alpha value"));
+        }
+        Ok(())
+    }
+
+    fn check_compressed_len(&self, compressed_len: u32, base_size: usize) -> Result<(), TpcError> {
+        if self.format.is_compressed() && u32::try_from(base_size) != Ok(compressed_len) {
+            return Err(TpcError(
+                "compressed base level size does not match TPC header",
+            ));
+        }
+        Ok(())
+    }
+
+    fn encode(
+        &self,
+        image_height: u16,
+        chains: &[Vec<Vec<u8>>],
+        txi: &[u8],
+    ) -> Result<Vec<u8>, TpcError> {
+        self.validate()?;
+        let sizes = level_sizes(self.format, self.width, image_height, self.mip_count)?;
+        validate_txi(txi)?;
+        for chain in chains {
+            if chain.iter().map(Vec::len).ne(sizes.iter().copied()) {
+                return Err(TpcError("TPC mip data size does not match its dimensions"));
+            }
         }
         let compressed_len = if self.format.is_compressed() {
             u32::try_from(sizes[0]).map_err(|_| TpcError("compressed base level is too large"))?
@@ -177,66 +314,89 @@ impl Texture {
         bytes.extend_from_slice(&self.width.to_le_bytes());
         bytes.extend_from_slice(&self.height.to_le_bytes());
         bytes.push(self.format.encoding());
-        bytes.push(self.levels.len() as u8);
+        bytes.push(self.mip_count as u8);
         bytes.extend_from_slice(&self.reserved);
-        for level in &self.levels {
+        for level in chains.iter().flatten() {
             bytes.extend_from_slice(level);
         }
-        bytes.extend_from_slice(&self.txi);
+        bytes.extend_from_slice(txi);
         Ok(bytes)
     }
+}
 
-    /// Decode a selected mip without mutating its stored data or flipping its rows.
-    pub fn decode_mip(&self, level: usize) -> Result<DecodedMip<'_>, TpcError> {
-        let pixels = self
-            .levels
-            .get(level)
-            .ok_or(TpcError("TPC mip level does not exist"))?;
-        let max_levels = u16::BITS - self.width.max(self.height).leading_zeros();
-        if level >= max_levels as usize || self.width == 0 || self.height == 0 {
-            return Err(TpcError("TPC mip level is outside the texture's mip chain"));
-        }
-        let width = (self.width >> level).max(1);
-        let height = (self.height >> level).max(1);
-        if self.format.level_size(width, height)? != pixels.len() {
-            return Err(TpcError("TPC mip data size does not match its dimensions"));
-        }
+fn validate_2d_shape(width: u16, height: u16) -> Result<(), TpcError> {
+    // PC readers infer cubemaps from this integer aspect ratio.
+    if width != 0 && height / width == 6 {
+        return Err(TpcError("use Cubemap for TPC cubemap layouts"));
+    }
+    Ok(())
+}
 
-        let (format, pixels) = if self.format.is_compressed() {
-            (
-                PixelFormat::Rgba,
-                Cow::Owned(decode_blocks(pixels, self.format, width, height)?),
-            )
-        } else {
-            (self.format, Cow::Borrowed(pixels.as_slice()))
-        };
-        Ok(DecodedMip {
-            width,
-            height,
-            format,
-            pixels,
-        })
+fn level_sizes(
+    format: PixelFormat,
+    width: u16,
+    height: u16,
+    count: usize,
+) -> Result<Vec<usize>, TpcError> {
+    let max_count = u16::BITS - width.max(height).leading_zeros();
+    if count == 0 || count > max_count as usize {
+        return Err(TpcError("TPC mip count is outside the texture's mip chain"));
+    }
+    (0..count)
+        .map(|level| format.level_size((width >> level).max(1), (height >> level).max(1)))
+        .collect()
+}
+
+fn read_chain<'a>(
+    mut payload: &'a [u8],
+    sizes: &[usize],
+) -> Result<(Vec<Vec<u8>>, &'a [u8]), TpcError> {
+    let mut levels = Vec::with_capacity(sizes.len());
+    for &size in sizes {
+        if payload.len() < size {
+            return Err(TpcError("truncated TPC mip data"));
+        }
+        let (level, rest) = payload.split_at(size);
+        levels.push(level.to_vec());
+        payload = rest;
+    }
+    Ok((levels, payload))
+}
+
+fn decode_mip(
+    levels: &[Vec<u8>],
+    level: usize,
+    format: PixelFormat,
+    width: u16,
+    height: u16,
+) -> Result<DecodedMip<'_>, TpcError> {
+    let pixels = levels
+        .get(level)
+        .ok_or(TpcError("TPC mip level does not exist"))?;
+    let max_levels = u16::BITS - width.max(height).leading_zeros();
+    if level >= max_levels as usize || width == 0 || height == 0 {
+        return Err(TpcError("TPC mip level is outside the texture's mip chain"));
+    }
+    let width = (width >> level).max(1);
+    let height = (height >> level).max(1);
+    if format.level_size(width, height)? != pixels.len() {
+        return Err(TpcError("TPC mip data size does not match its dimensions"));
     }
 
-    fn level_sizes(&self, count: usize) -> Result<Vec<usize>, TpcError> {
-        if self.width == 0 || self.height == 0 || !self.alpha_test.is_finite() {
-            return Err(TpcError("invalid TPC dimensions or alpha value"));
-        }
-        // PC readers infer a cubemap from this integer aspect ratio.
-        if self.height / self.width == 6 {
-            return Err(TpcError("TPC cubemap layouts are unsupported"));
-        }
-        let max_count = u16::BITS - self.width.max(self.height).leading_zeros();
-        if count == 0 || count > max_count as usize {
-            return Err(TpcError("TPC mip count is outside the texture's mip chain"));
-        }
-        (0..count)
-            .map(|level| {
-                self.format
-                    .level_size((self.width >> level).max(1), (self.height >> level).max(1))
-            })
-            .collect()
-    }
+    let (format, pixels) = if format.is_compressed() {
+        (
+            PixelFormat::Rgba,
+            Cow::Owned(decode_blocks(pixels, format, width, height)?),
+        )
+    } else {
+        (format, Cow::Borrowed(pixels.as_slice()))
+    };
+    Ok(DecodedMip {
+        width,
+        height,
+        format,
+        pixels,
+    })
 }
 
 fn decode_blocks(
@@ -357,6 +517,47 @@ fn validate_txi(bytes: &[u8]) -> Result<(), TpcError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cubemap_preserves_face_mips_and_header_bytes() {
+        let colors = [0xf800u16, 0x07e0, 0x001f, 0xffff, 0xffe0, 0xf81f];
+        let faces = colors.map(|color| {
+            let mut base = vec![0; 8];
+            base[..2].copy_from_slice(&color.to_le_bytes());
+            vec![base, vec![0; 8]]
+        });
+        let mut cube = Cubemap::new(2, PixelFormat::Bc1, faces);
+        cube.txi = b"cube 1\r\n\0".to_vec();
+        let mut wire = cube.to_bytes().unwrap();
+        wire[31] = 0x76;
+
+        // The header describes one compressed base face. The payload stores
+        // that face's lower mip before the next face starts.
+        assert_eq!(&wire[..4], &8u32.to_le_bytes());
+        assert_eq!(&wire[8..14], &[2, 0, 12, 0, 2, 2]);
+        for (index, color) in colors.iter().enumerate() {
+            let offset = HEADER_SIZE + index * 16;
+            assert_eq!(&wire[offset..offset + 2], &color.to_le_bytes());
+            assert_eq!(&wire[offset + 8..offset + 16], &[0; 8]);
+        }
+
+        let readback = Cubemap::parse(&wire).unwrap();
+        assert_eq!(readback.faces, cube.faces);
+        assert_eq!(readback.to_bytes().unwrap(), wire);
+        assert_eq!(
+            &readback.decode_face_mip(1, 0).unwrap().pixels[..4],
+            &[0, 255, 0, 255]
+        );
+        assert_eq!(readback.decode_face_mip(4, 1).unwrap().pixels.len(), 4);
+        assert!(readback.decode_face_mip(6, 0).is_err());
+        assert!(Texture::parse(&wire).is_err());
+
+        assert!(Cubemap::parse(&wire[..HEADER_SIZE + 95]).is_err());
+        wire[0] = 16;
+        assert!(Cubemap::parse(&wire).is_err());
+        cube.faces[5].pop();
+        assert!(cube.to_bytes().is_err());
+    }
 
     #[test]
     fn bc1_clips_partial_blocks_and_keeps_one_bit_alpha() {
