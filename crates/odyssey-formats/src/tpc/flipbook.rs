@@ -11,10 +11,12 @@ pub struct FrameGrid {
     pub columns: u16,
     pub rows: u16,
     pub frames_per_second: f32,
+    /// The rate came from the legacy TXI spelling `fp`.
+    pub uses_legacy_rate: bool,
 }
 
 impl FrameGrid {
-    fn parse(txi: &[u8]) -> Result<Self, TpcError> {
+    fn parse(txi: &[u8], allow_legacy_rate: bool) -> Result<Self, TpcError> {
         let doc =
             TxiFile::parse(txi_text(txi)?).map_err(|_| TpcError("invalid TPC flipbook TXI"))?;
         if !doc
@@ -29,16 +31,23 @@ impl FrameGrid {
                 .filter(|&value| value > 0)
                 .ok_or(TpcError("TPC flipbook grid dimensions must be positive"))
         };
+        let canonical_rate = doc.scalar("fps");
+        let legacy_rate = if allow_legacy_rate && canonical_rate.is_none() {
+            doc.scalar("fp")
+        } else {
+            None
+        };
         Ok(Self {
             columns: dimension("numx")?,
             rows: dimension("numy")?,
-            frames_per_second: doc
-                .scalar("fps")
+            frames_per_second: canonical_rate
+                .or(legacy_rate)
                 .and_then(|value| value.parse::<f32>().ok())
                 .filter(|&value| value.is_finite() && value > 0.0)
                 .ok_or(TpcError(
                     "TPC flipbook frame rate must be finite and positive",
                 ))?,
+            uses_legacy_rate: legacy_rate.is_some(),
         })
     }
 
@@ -60,6 +69,7 @@ pub struct Flipbook {
     pub frames: Vec<Vec<Vec<u8>>>,
     pub txi: Vec<u8>,
     reserved: [u8; RESERVED_SIZE],
+    allow_legacy_rate: bool,
 }
 
 impl Flipbook {
@@ -79,11 +89,22 @@ impl Flipbook {
             frames,
             txi,
             reserved: [0; RESERVED_SIZE],
+            allow_legacy_rate: false,
         }
     }
 
     /// Read a native compressed flipbook without changing its block order.
     pub fn parse(bytes: &[u8]) -> Result<Self, TpcError> {
+        Self::parse_with_rate_policy(bytes, false)
+    }
+
+    /// Also read a stock KotOR II variant that spells the rate as `fp`.
+    /// The original TXI stays intact when the flipbook is written.
+    pub fn parse_compatible(bytes: &[u8]) -> Result<Self, TpcError> {
+        Self::parse_with_rate_policy(bytes, true)
+    }
+
+    fn parse_with_rate_policy(bytes: &[u8], allow_legacy_rate: bool) -> Result<Self, TpcError> {
         let (header, compressed_len, payload) = Header::read(bytes)?;
         if !header.format.is_compressed() || header.mip_count != 1 {
             return Err(TpcError("expected a native compressed TPC flipbook header"));
@@ -95,7 +116,7 @@ impl Flipbook {
             return Err(TpcError("truncated TPC flipbook payload"));
         }
         let (mut frames_wire, txi) = payload.split_at(data_len);
-        let grid = FrameGrid::parse(txi)?;
+        let grid = FrameGrid::parse(txi, allow_legacy_rate)?;
         if header.width % grid.columns != 0 || header.height % grid.rows != 0 {
             return Err(TpcError(
                 "TPC flipbook grid does not divide its sheet dimensions",
@@ -122,12 +143,13 @@ impl Flipbook {
             frames,
             txi: txi.to_vec(),
             reserved: header.reserved,
+            allow_legacy_rate: grid.uses_legacy_rate,
         })
     }
 
     /// Read the playback settings from the current TXI.
     pub fn grid(&self) -> Result<FrameGrid, TpcError> {
-        FrameGrid::parse(&self.txi)
+        FrameGrid::parse(&self.txi, self.allow_legacy_rate)
     }
 
     /// Encode complete mip chains in native frame order.
@@ -198,6 +220,30 @@ fn packed_size(sizes: &[usize], count: usize) -> Result<u32, TpcError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn legacy_frame_rate_requires_compatible_read() {
+        let original = Flipbook::new(
+            4,
+            4,
+            PixelFormat::Bc1,
+            vec![vec![vec![0; 8]; 3]],
+            b"proceduretype cycle\r\nnumx 1\r\nnumy 1\r\nfps 16".to_vec(),
+        )
+        .to_bytes()
+        .unwrap();
+        let mut legacy = original.clone();
+        legacy.remove(legacy.len() - 4);
+        assert!(Flipbook::parse(&legacy).is_err());
+        let recovered = Flipbook::parse_compatible(&legacy).unwrap();
+        assert!(recovered.grid().unwrap().uses_legacy_rate);
+        assert_eq!(recovered.grid().unwrap().frames_per_second, 16.0);
+        assert_eq!(recovered.to_bytes().unwrap(), legacy);
+
+        let mut invalid = legacy;
+        invalid.extend_from_slice(b"\r\nfps 0");
+        assert!(Flipbook::parse_compatible(&invalid).is_err());
+    }
 
     #[test]
     fn compressed_flipbook_uses_all_frame_mips_and_preserves_txi() {

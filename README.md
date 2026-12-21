@@ -151,7 +151,10 @@ animations with a `proceduretype cycle` TXI. `grid()` reads the frame columns,
 rows and playback rate. The file stores a complete mip chain for each
 frame even though the header mip count is one. `decode_frame_mip` decodes
 one stored frame and mip without rearranging its rows. The writer preserves
-native frame order, the alpha test, reserved bytes and the original TXI.
+native frame order, the alpha test, reserved bytes and the original TXI. Some retail KotOR II
+textures use `fp` where the cycle TXI expects `fps`. Read those with
+`Flipbook::parse_compatible` to recover the frame rate while keeping the
+original spelling. `grid().uses_legacy_rate` identifies that recovery.
 
 Use `odyssey_formats::dds` to interchange single-layer BC1 or BC3 levels with
 tools that read legacy DXT1 or DXT5 DDS. It copies the compressed blocks in
