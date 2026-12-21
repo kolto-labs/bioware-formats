@@ -15,6 +15,7 @@ mod material;
 
 pub use animation::{
     Animation, AnimationEvent, AnimationTrack, Keyframe, TileAnimation, TileAnimationMesh,
+    TileAnimationNode, TileHierarchyAnimation, TileNodeTrack,
 };
 pub use collision::{AabbEntry, AabbKind, AabbTileMesh};
 pub use emitter::{StaticEmitterController, StaticTileEmitter};
@@ -404,6 +405,54 @@ pub fn encode_static_tile_hierarchy(
     emitters: &[StaticTileEmitter<'_>],
     hierarchy: TileHierarchy<'_>,
 ) -> Result<ModelBytes> {
+    encode_tile_hierarchy(
+        edition, name, meshes, collision, lights, emitters, hierarchy,
+    )
+    .map(|(model, _, _)| model)
+}
+
+/// Append clips to the tile's node hierarchy without baking the static transforms.
+/// The AABB node stays static. Other nodes can receive transform tracks, and
+/// emitter nodes also accept birth-rate tracks.
+#[allow(clippy::too_many_arguments)]
+pub fn encode_animated_tile_hierarchy(
+    edition: Edition,
+    name: &str,
+    meshes: &[StaticTileMesh<'_>],
+    collision: Option<&AabbTileMesh<'_>>,
+    lights: &[StaticTileLight<'_>],
+    emitters: &[StaticTileEmitter<'_>],
+    hierarchy: TileHierarchy<'_>,
+    animations: &[TileHierarchyAnimation<'_>],
+) -> Result<ModelBytes> {
+    let (mut model, mut names, layout) = encode_tile_hierarchy(
+        edition, name, meshes, collision, lights, emitters, hierarchy,
+    )?;
+    if collision.is_some() {
+        names[1 + meshes.len()] = "";
+    }
+    let emitter_start = 1 + meshes.len() + usize::from(collision.is_some()) + lights.len();
+    animation::append_hierarchy(
+        &mut model,
+        edition,
+        &names,
+        &layout.parents,
+        names.len() as u32,
+        emitter_start..emitter_start + emitters.len(),
+        animations,
+    )?;
+    Ok(model)
+}
+
+fn encode_tile_hierarchy<'a>(
+    edition: Edition,
+    name: &'a str,
+    meshes: &[StaticTileMesh<'a>],
+    collision: Option<&AabbTileMesh<'a>>,
+    lights: &[StaticTileLight<'a>],
+    emitters: &[StaticTileEmitter<'a>],
+    hierarchy: TileHierarchy<'a>,
+) -> Result<(ModelBytes, Vec<&'a str>, hierarchy::Layout)> {
     let render_count = meshes.len();
     let collision_mesh = collision.map(|mesh| StaticTileMesh {
         node_name: mesh.node_name,
@@ -526,7 +575,7 @@ pub fn encode_static_tile_hierarchy(
     word(out, 176, mdx_len);
     array(out, 184, 196, node_count + 1);
     let mut name_offset = names_end;
-    for (i, node_name) in ordered_names.into_iter().enumerate() {
+    for (i, node_name) in ordered_names.iter().enumerate() {
         word(out, 196 + 4 * i, name_offset as u32);
         out[name_offset..name_offset + node_name.len()].copy_from_slice(node_name.as_bytes());
         name_offset += node_name.len() + 1;
@@ -627,7 +676,7 @@ pub fn encode_static_tile_hierarchy(
     floats(out, 104, &min);
     floats(out, 116, &max);
     floats(out, 128, &[radius]);
-    Ok(ModelBytes { mdl, mdx })
+    Ok((ModelBytes { mdl, mdx }, ordered_names, layout))
 }
 
 fn static_controller_size(values: &[f32]) -> usize {

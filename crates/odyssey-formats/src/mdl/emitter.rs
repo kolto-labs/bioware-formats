@@ -14,8 +14,8 @@ pub struct StaticEmitterController<'a> {
     pub values: &'a [f32],
 }
 
-/// A particle emitter directly below the static tile root. Transform controllers
-/// are root-relative. Controller IDs, flag bits, and the reserved byte use their
+/// A particle emitter in a static tile. Transform controllers are relative
+/// to the parent. Controller IDs, flag bits, and the reserved byte use their
 /// native wire values so callers can preserve existing data.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct StaticTileEmitter<'a> {

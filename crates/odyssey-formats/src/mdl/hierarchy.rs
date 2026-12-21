@@ -28,7 +28,7 @@ pub struct TileHierarchy<'a> {
 }
 
 pub(super) struct Layout {
-    parents: Vec<usize>,
+    pub(super) parents: Vec<usize>,
     children: Vec<Vec<usize>>,
     pub(super) world: Vec<Transform>,
 }

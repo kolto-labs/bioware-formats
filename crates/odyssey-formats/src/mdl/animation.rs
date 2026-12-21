@@ -63,10 +63,34 @@ pub struct TileAnimation<'a> {
     pub meshes: &'a [TileAnimationMesh<'a>],
 }
 
+/// A timed controller on a tile node.
+#[derive(Clone, Copy, Debug)]
+pub enum TileNodeTrack<'a> {
+    Transform(AnimationTrack<'a>),
+    /// Non-negative particle births per second on an emitter node.
+    EmitterBirthRate(&'a [Keyframe<1>]),
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct TileAnimationNode<'a> {
+    pub node_name: &'a str,
+    pub tracks: &'a [TileNodeTrack<'a>],
+}
+
+/// A clip targeting named nodes in the geometry hierarchy.
+#[derive(Clone, Copy, Debug)]
+pub struct TileHierarchyAnimation<'a> {
+    pub name: &'a str,
+    pub length: f32,
+    pub transition_time: f32,
+    pub events: &'a [AnimationEvent<'a>],
+    pub nodes: &'a [TileAnimationNode<'a>],
+}
+
 pub(super) fn append<'a>(
     model: &mut ModelBytes,
     edition: super::Edition,
-    root_name: &str,
+    root_name: &'a str,
     mesh_names: impl Iterator<Item = &'a str>,
     geometry_nodes: u32,
     animations: &[TileAnimation<'_>],
@@ -74,40 +98,135 @@ pub(super) fn append<'a>(
     if animations.is_empty() {
         return Ok(());
     }
+    let names: Vec<_> = std::iter::once(root_name).chain(mesh_names).collect();
+    let tracks: Vec<Vec<_>> = animations
+        .iter()
+        .map(|clip| {
+            std::iter::once(clip.root_tracks)
+                .chain(clip.meshes.iter().map(|mesh| mesh.tracks))
+                .map(|tracks| {
+                    tracks
+                        .iter()
+                        .copied()
+                        .map(TileNodeTrack::Transform)
+                        .collect::<Vec<_>>()
+                })
+                .collect()
+        })
+        .collect();
+    let nodes: Vec<Vec<_>> = animations
+        .iter()
+        .zip(&tracks)
+        .map(|(clip, tracks)| {
+            std::iter::once(root_name)
+                .chain(clip.meshes.iter().map(|mesh| mesh.node_name))
+                .zip(tracks)
+                .map(|(node_name, tracks)| TileAnimationNode { node_name, tracks })
+                .collect()
+        })
+        .collect();
+    let clips: Vec<_> = animations
+        .iter()
+        .zip(&nodes)
+        .map(|(clip, nodes)| TileHierarchyAnimation {
+            name: clip.name,
+            length: clip.length,
+            transition_time: clip.transition_time,
+            events: clip.events,
+            nodes,
+        })
+        .collect();
+    append_hierarchy(
+        model,
+        edition,
+        &names,
+        &vec![0; names.len()],
+        geometry_nodes,
+        0..0,
+        &clips,
+    )
+}
+
+struct ClipNode<'a> {
+    tracks: &'a [TileNodeTrack<'a>],
+    children: Vec<usize>,
+    included: bool,
+    specified: bool,
+}
+
+pub(super) fn append_hierarchy(
+    model: &mut ModelBytes,
+    edition: super::Edition,
+    names: &[&str],
+    parents: &[usize],
+    geometry_nodes: u32,
+    emitters: std::ops::Range<usize>,
+    animations: &[TileHierarchyAnimation<'_>],
+) -> Result<()> {
+    if animations.is_empty() {
+        return Ok(());
+    }
     if animations.len() > MAX_ANIMATIONS {
         return Err(invalid("too many animations"));
     }
-    let mesh_ids: HashMap<_, _> = mesh_names
+    let ids: HashMap<_, _> = names
+        .iter()
         .enumerate()
-        .map(|(index, name)| (name.to_ascii_lowercase(), (index + 1) as u16))
+        .filter(|(_, name)| !name.is_empty())
+        .map(|(id, name)| (name.to_ascii_lowercase(), id))
         .collect();
     let table = reserve(&mut model.mdl, 4 * animations.len())?;
-    let mut names = HashSet::new();
+    let mut clip_names = HashSet::new();
     for (i, clip) in animations.iter().enumerate() {
-        if !names.insert(clip.name.to_ascii_lowercase()) {
+        if !clip_names.insert(clip.name.to_ascii_lowercase()) {
             return Err(invalid("duplicate animation name"));
         }
-        let mut meshes = Vec::with_capacity(clip.meshes.len());
-        let mut seen = HashSet::new();
-        for mesh in clip.meshes {
-            let id = *mesh_ids
-                .get(&mesh.node_name.to_ascii_lowercase())
-                .ok_or_else(|| invalid("animation target is not a tile render mesh"))?;
-            if !seen.insert(id) {
-                return Err(invalid("duplicate animation mesh target"));
+        let mut nodes: Vec<_> = names
+            .iter()
+            .map(|_| ClipNode {
+                tracks: &[],
+                children: Vec::new(),
+                included: false,
+                specified: false,
+            })
+            .collect();
+        nodes[0].included = true;
+        for target in clip.nodes {
+            let id = *ids
+                .get(&target.node_name.to_ascii_lowercase())
+                .ok_or_else(|| invalid("animation target is not an animatable tile node"))?;
+            if std::mem::replace(&mut nodes[id].specified, true) {
+                return Err(invalid("duplicate animation node target"));
             }
-            if !mesh.tracks.is_empty() {
-                meshes.push((id, mesh.tracks));
+            if !emitters.contains(&id)
+                && target
+                    .tracks
+                    .iter()
+                    .any(|track| matches!(track, TileNodeTrack::EmitterBirthRate(_)))
+            {
+                return Err(invalid("birth-rate keys require an emitter node"));
+            }
+            if !target.tracks.is_empty() {
+                nodes[id].tracks = target.tracks;
+                let mut ancestor = id;
+                while !nodes[ancestor].included {
+                    nodes[ancestor].included = true;
+                    ancestor = parents[ancestor];
+                }
             }
         }
-        meshes.sort_unstable_by_key(|(id, _)| *id);
+        for (id, &parent) in parents.iter().enumerate().skip(1) {
+            if nodes[id].included {
+                nodes[parent].children.push(id);
+            }
+        }
         let offset = write_clip(
             &mut model.mdl,
             edition,
-            root_name,
+            names[0],
             geometry_nodes,
             clip,
-            &meshes,
+            &nodes,
         )?;
         word(&mut model.mdl, table + 4 * i, relative(offset) as u32);
     }
@@ -127,8 +246,8 @@ fn write_clip(
     edition: super::Edition,
     root_name: &str,
     geometry_nodes: u32,
-    clip: &TileAnimation<'_>,
-    meshes: &[(u16, &[AnimationTrack<'_>])],
+    clip: &TileHierarchyAnimation<'_>,
+    nodes: &[ClipNode<'_>],
 ) -> Result<usize> {
     if !clip.length.is_finite()
         || clip.length < 0.
@@ -156,15 +275,33 @@ fn write_clip(
     }
 
     let root = reserve(mdl, 80)?;
-    let links = reserve(mdl, 4 * meshes.len())?;
-    write_node(mdl, root, 0, header, None, clip.root_tracks, clip.length)?;
-    for (index, &(id, tracks)) in meshes.iter().enumerate() {
-        let mesh = reserve(mdl, 80)?;
-        write_node(mdl, mesh, id, header, Some(root), tracks, clip.length)?;
-        word(mdl, links + index * 4, relative(mesh) as u32);
-    }
-    if !meshes.is_empty() {
-        array(mdl, root + 44, relative(links), meshes.len());
+    let mut pending = vec![(0, None)];
+    while let Some((id, parent)) = pending.pop() {
+        let node = if id == 0 { root } else { reserve(mdl, 80)? };
+        if let Some((_, link)) = parent {
+            word(mdl, link, relative(node) as u32);
+        }
+        let children = &nodes[id].children;
+        let links = reserve(mdl, 4 * children.len())?;
+        if !children.is_empty() {
+            array(mdl, node + 44, relative(links), children.len());
+        }
+        write_node(
+            mdl,
+            node,
+            id as u16,
+            header,
+            parent.map(|(offset, _)| offset),
+            nodes[id].tracks,
+            clip.length,
+        )?;
+        pending.extend(
+            children
+                .iter()
+                .enumerate()
+                .rev()
+                .map(|(index, &child)| (child, Some((node, links + 4 * index)))),
+        );
     }
 
     let pointers = match edition {
@@ -189,7 +326,7 @@ fn write_node(
     id: u16,
     header: usize,
     parent: Option<usize>,
-    tracks: &[AnimationTrack<'_>],
+    tracks: &[TileNodeTrack<'_>],
     length: f32,
 ) -> Result<()> {
     short(mdl, node, 1); // Dummy node, bound by model node ID.
@@ -201,12 +338,17 @@ fn write_node(
     }
     floats(mdl, node + 28, &[1.]);
 
-    let mut ordered = [None, None, None];
+    let mut ordered = [None; 4];
     for track in tracks {
         let kind = match track {
-            AnimationTrack::Position(_) | AnimationTrack::PositionBezier(_) => 0,
-            AnimationTrack::Orientation(_) => 1,
-            AnimationTrack::Scale(_) | AnimationTrack::ScaleBezier(_) => 2,
+            TileNodeTrack::Transform(
+                AnimationTrack::Position(_) | AnimationTrack::PositionBezier(_),
+            ) => 0,
+            TileNodeTrack::Transform(AnimationTrack::Orientation(_)) => 1,
+            TileNodeTrack::Transform(AnimationTrack::Scale(_) | AnimationTrack::ScaleBezier(_)) => {
+                2
+            }
+            TileNodeTrack::EmitterBirthRate(_) => 3,
         };
         if ordered[kind].replace(*track).is_some() {
             return Err(invalid("duplicate animation track on one node"));
@@ -217,11 +359,13 @@ fn write_node(
     for (i, track) in ordered.into_iter().flatten().enumerate() {
         let at = table + 16 * i;
         match track {
-            AnimationTrack::Position(keys) => write_track(mdl, at, data, 8, keys, length, false)?,
-            AnimationTrack::PositionBezier(keys) => {
+            TileNodeTrack::Transform(AnimationTrack::Position(keys)) => {
+                write_track(mdl, at, data, 8, keys, length, false)?
+            }
+            TileNodeTrack::Transform(AnimationTrack::PositionBezier(keys)) => {
                 write_track(mdl, at, data, 8, keys, length, true)?
             }
-            AnimationTrack::Orientation(keys) => {
+            TileNodeTrack::Transform(AnimationTrack::Orientation(keys)) => {
                 if keys.iter().any(|key| {
                     (key.value.iter().map(|value| value * value).sum::<f32>() - 1.).abs() > 0.001
                 }) {
@@ -229,9 +373,17 @@ fn write_node(
                 }
                 write_track(mdl, at, data, 20, keys, length, false)?;
             }
-            AnimationTrack::Scale(keys) => write_track(mdl, at, data, 36, keys, length, false)?,
-            AnimationTrack::ScaleBezier(keys) => {
+            TileNodeTrack::Transform(AnimationTrack::Scale(keys)) => {
+                write_track(mdl, at, data, 36, keys, length, false)?
+            }
+            TileNodeTrack::Transform(AnimationTrack::ScaleBezier(keys)) => {
                 write_track(mdl, at, data, 36, keys, length, true)?
+            }
+            TileNodeTrack::EmitterBirthRate(keys) => {
+                if keys.iter().any(|key| key.value[0] < 0.) {
+                    return Err(invalid("emitter birth-rate keys must be non-negative"));
+                }
+                write_track(mdl, at, data, 88, keys, length, false)?;
             }
         }
     }
@@ -471,6 +623,92 @@ mod tests {
             )
             .is_err());
         }
+    }
+
+    #[test]
+    fn keeps_unkeyed_ancestors_and_writes_birth_rate_on_emitter() {
+        use crate::mdl::{
+            encode_animated_tile_hierarchy, StaticTileEmitter, TileGroup, TileHierarchy, TileParent,
+        };
+        let emitters = [StaticTileEmitter {
+            node_name: "smoke",
+            ..Default::default()
+        }];
+        let groups = [TileGroup {
+            name: "pivot",
+            parent: "room",
+            position: [1., 2., 3.],
+            orientation: [0., 0., 0., 1.],
+        }];
+        let hierarchy = TileHierarchy {
+            groups: &groups,
+            attachments: &[TileParent {
+                node: "smoke",
+                parent: "pivot",
+            }],
+        };
+        let tracks = [TileNodeTrack::EmitterBirthRate(&[
+            Keyframe {
+                time: 0.,
+                value: [4.],
+            },
+            Keyframe {
+                time: 1.,
+                value: [0.],
+            },
+        ])];
+        let clip = TileHierarchyAnimation {
+            name: "pulse",
+            length: 1.,
+            transition_time: 0.,
+            events: &[],
+            nodes: &[TileAnimationNode {
+                node_name: "smoke",
+                tracks: &tracks,
+            }],
+        };
+        for edition in [Edition::K1, Edition::K2] {
+            let pair = encode_animated_tile_hierarchy(
+                edition,
+                "room",
+                &[],
+                None,
+                &[],
+                &emitters,
+                hierarchy,
+                &[clip],
+            )
+            .unwrap();
+            let u = |at: usize| {
+                u32::from_le_bytes(pair.mdl[12 + at..16 + at].try_into().unwrap()) as usize
+            };
+            let root = u(u(u(88)) + 40);
+            let pivot = u(u(root + 44));
+            let smoke = u(u(pivot + 44));
+            assert_eq!(u(pivot + 12), root);
+            assert_eq!(u(smoke + 12), pivot);
+            assert_eq!(u(pivot + 60), 0);
+            assert_eq!(u(smoke + 60), 1);
+            assert_eq!(u(u(smoke + 56)), 88);
+        }
+        let invalid = [TileAnimationNode {
+            node_name: "pivot",
+            tracks: &tracks,
+        }];
+        assert!(encode_animated_tile_hierarchy(
+            Edition::K1,
+            "room",
+            &[],
+            None,
+            &[],
+            &emitters,
+            hierarchy,
+            &[TileHierarchyAnimation {
+                nodes: &invalid,
+                ..clip
+            }],
+        )
+        .is_err());
     }
 
     #[test]
