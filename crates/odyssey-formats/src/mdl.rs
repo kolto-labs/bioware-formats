@@ -7,9 +7,11 @@ use std::collections::HashMap;
 use std::io::{Error, ErrorKind, Result};
 
 mod animation;
+mod collision;
 mod material;
 
 pub use animation::{Animation, AnimationEvent, AnimationTrack, Keyframe};
+pub use collision::{AabbEntry, AabbKind, AabbTileMesh};
 pub use material::{replace_pc_model_material, MaterialSlot};
 
 const K1_MODEL_LAYOUT: [u32; 2] = [4_273_776, 4_216_096];
@@ -276,7 +278,37 @@ pub fn encode_static_tile(
     name: &str,
     meshes: &[StaticTileMesh<'_>],
 ) -> Result<ModelBytes> {
-    if !resref(name) || meshes.is_empty() || meshes.len() > u16::MAX as usize {
+    encode_tile(edition, name, meshes, None)
+}
+
+/// Encode a tile with one non-rendering AABB mesh after its visible meshes.
+/// Supply collision vertices in root coordinates; their UVs are ignored.
+pub fn encode_static_tile_with_aabb(
+    edition: Edition,
+    name: &str,
+    meshes: &[StaticTileMesh<'_>],
+    collision: &AabbTileMesh<'_>,
+) -> Result<ModelBytes> {
+    encode_tile(edition, name, meshes, Some(collision))
+}
+
+fn encode_tile(
+    edition: Edition,
+    name: &str,
+    meshes: &[StaticTileMesh<'_>],
+    collision: Option<&AabbTileMesh<'_>>,
+) -> Result<ModelBytes> {
+    let render_count = meshes.len();
+    let collision_mesh = collision.map(|mesh| StaticTileMesh {
+        node_name: mesh.node_name,
+        texture: "NULL",
+        vertices: mesh.vertices,
+        triangles: mesh.triangles,
+        lightmap: None,
+    });
+    let meshes = meshes.iter().chain(collision_mesh.iter());
+    let node_count = render_count + usize::from(collision.is_some());
+    if !resref(name) || node_count == 0 || node_count > u16::MAX as usize {
         return Err(invalid(
             "expected a valid tile name and one or more mesh nodes",
         ));
@@ -286,30 +318,37 @@ pub fn encode_static_tile(
         Edition::K1 => (K1_MODEL_LAYOUT, [4216656, 4216672], 332),
         Edition::K2 => (K2_MODEL_LAYOUT, [4216880, 4216896], 340),
     };
-    for mesh in meshes {
+    for (index, mesh) in meshes.clone().enumerate() {
         if !resref(mesh.node_name) || !names.insert(mesh.node_name.to_ascii_lowercase()) {
             return Err(invalid("tile node names must be valid and distinct"));
         }
-        validate_mesh(mesh)?;
+        let aabb = collision.filter(|_| index == render_count);
+        validate_mesh(mesh, aabb.is_some())?;
+        if let Some(aabb) = aabb {
+            aabb.validate()?;
+        }
     }
-    let names_end = 196 + 4 * (meshes.len() + 1);
+    let names_end = 196 + 4 * (node_count + 1);
     let root = names_end
         + name.len()
         + 1
         + meshes
-            .iter()
+            .clone()
             .map(|mesh| mesh.node_name.len() + 1)
             .sum::<usize>();
-    let first_child = root + 80 + 4 * meshes.len();
+    let first_child = root + 80 + 4 * node_count;
 
     let mut mdl_size = first_child;
     let mut mdx_size = 0usize;
-    for mesh in meshes {
+    for (index, mesh) in meshes.clone().enumerate() {
+        let aabb = collision.filter(|_| index == render_count);
         mdl_size = mdl_size
-            .checked_add(mesh_block_size(mesh_size, mesh))
+            .checked_add(
+                mesh_block_size(mesh_size, mesh) + aabb.map_or(0, AabbTileMesh::section_size),
+            )
             .ok_or_else(|| invalid("MDL size exceeds format limits"))?;
         mdx_size = mdx_size
-            .checked_add((mesh.vertices.len() + 1) * mesh_stride(mesh.lightmap))
+            .checked_add((mesh.vertices.len() + 1) * mesh_stride(mesh.lightmap, aabb.is_some()))
             .ok_or_else(|| invalid("MDX size exceeds format limits"))?;
     }
     let mdl_len = u32::try_from(mdl_size).map_err(|_| invalid("MDL size exceeds format limits"))?;
@@ -327,7 +366,7 @@ pub fn encode_static_tile(
     word(out, 4, model_ptr[1]);
     out[8..8 + name.len()].copy_from_slice(name.as_bytes());
     word(out, 40, root as u32);
-    word(out, 44, (meshes.len() + 1) as u32);
+    word(out, 44, (node_count + 1) as u32);
     out[76] = 2; // geometry model
     out[80] = 2; // tile classification
     array(out, 88, root, 0);
@@ -335,10 +374,10 @@ pub fn encode_static_tile(
     out[136..140].copy_from_slice(b"NULL");
     word(out, 168, root as u32);
     word(out, 176, mdx_len);
-    array(out, 184, 196, meshes.len() + 1);
+    array(out, 184, 196, node_count + 1);
     let mut name_offset = names_end;
     for (i, node_name) in std::iter::once(name)
-        .chain(meshes.iter().map(|mesh| mesh.node_name))
+        .chain(meshes.clone().map(|mesh| mesh.node_name))
         .enumerate()
     {
         word(out, 196 + 4 * i, name_offset as u32);
@@ -348,27 +387,28 @@ pub fn encode_static_tile(
 
     short(out, root, 1);
     floats(out, root + 28, &[1.]);
-    array(out, root + 44, root + 80, meshes.len());
+    array(out, root + 44, root + 80, node_count);
     let mut child = first_child;
     let mut min = [f32::INFINITY; 3];
     let mut max = [f32::NEG_INFINITY; 3];
-    for (index, input) in meshes.iter().enumerate() {
+    for (index, input) in meshes.clone().enumerate() {
         word(out, root + 80 + 4 * index, child as u32);
-        short(out, child, 0x21);
+        let aabb = collision.filter(|_| index == render_count);
+        short(out, child, if aabb.is_some() { 0x221 } else { 0x21 });
         short(out, child + 2, (index + 1) as u16);
         short(out, child + 4, (index + 1) as u16);
         word(out, child + 12, root as u32);
         floats(out, child + 28, &[1.]);
         let (mesh_min, mesh_max) =
-            encode_mesh_block(out, &mut mdx, child + 80, mesh_ptr, mesh_size, input)?;
+            encode_mesh_block(out, &mut mdx, child + 80, mesh_ptr, mesh_size, input, aabb)?;
         for axis in 0..3 {
             min[axis] = min[axis].min(mesh_min[axis]);
             max[axis] = max[axis].max(mesh_max[axis]);
         }
-        child += mesh_block_size(mesh_size, input);
+        child += mesh_block_size(mesh_size, input) + aabb.map_or(0, AabbTileMesh::section_size);
     }
     let center = std::array::from_fn(|i| (f64::from(min[i]) + f64::from(max[i])) * 0.5);
-    let radius = meshes.iter().try_fold(0.0_f32, |radius, mesh| {
+    let radius = meshes.clone().try_fold(0.0_f32, |radius, mesh| {
         mesh_radius(mesh.vertices, center).map(|value| radius.max(value))
     })?;
     floats(out, 104, &min);
@@ -381,8 +421,10 @@ fn mesh_block_size(header: usize, mesh: &StaticTileMesh<'_>) -> usize {
     80 + header + mesh.triangles.len() * 38 + mesh.vertices.len() * 12 + 12
 }
 
-fn mesh_stride(lightmap: Option<Lightmap<'_>>) -> usize {
-    if lightmap.is_some() {
+fn mesh_stride(lightmap: Option<Lightmap<'_>>, collision: bool) -> usize {
+    if collision {
+        24
+    } else if lightmap.is_some() {
         40
     } else {
         32
@@ -398,7 +440,7 @@ fn mesh_radius(vertices: &[Vertex], center: [f64; 3]) -> Result<f32> {
     )
 }
 
-fn validate_mesh(mesh: &StaticTileMesh<'_>) -> Result<()> {
+fn validate_mesh(mesh: &StaticTileMesh<'_>, collision: bool) -> Result<()> {
     let StaticTileMesh {
         texture,
         vertices,
@@ -406,7 +448,7 @@ fn validate_mesh(mesh: &StaticTileMesh<'_>) -> Result<()> {
         lightmap,
         ..
     } = *mesh;
-    if !resref(texture) || texture.eq_ignore_ascii_case("null") {
+    if !collision && (!resref(texture) || texture.eq_ignore_ascii_case("null")) {
         return Err(invalid("expected a valid diffuse texture resref"));
     }
     if !(3..=u16::MAX as usize).contains(&vertices.len()) || !(1..=32768).contains(&triangles.len())
@@ -437,6 +479,7 @@ fn encode_mesh_block(
     mesh_ptr: [u32; 2],
     mesh_size: usize,
     input: &StaticTileMesh<'_>,
+    collision: Option<&AabbTileMesh<'_>>,
 ) -> Result<([f32; 3], [f32; 3])> {
     let StaticTileMesh {
         texture,
@@ -445,7 +488,7 @@ fn encode_mesh_block(
         lightmap,
         ..
     } = *input;
-    let stride = mesh_stride(lightmap);
+    let stride = mesh_stride(lightmap, collision.is_some());
     let mdx_start = mdx.len();
     let mut min = [f32::INFINITY; 3];
     let mut max = [f32::NEG_INFINITY; 3];
@@ -455,7 +498,7 @@ fn encode_mesh_block(
             .position
             .iter()
             .chain(&v.normal)
-            .chain(&v.uv)
+            .chain(v.uv.iter().filter(|_| collision.is_none()))
             .all(|x| x.is_finite())
             || (distance(v.normal.map(f64::from), [0.; 3]) - 1.).abs() > 0.001
         {
@@ -466,7 +509,12 @@ fn encode_mesh_block(
             max[i] = max[i].max(v.position[i]);
             center[i] += f64::from(v.position[i]);
         }
-        for x in v.position.iter().chain(&v.normal).chain(&v.uv) {
+        for x in v
+            .position
+            .iter()
+            .chain(&v.normal)
+            .chain(v.uv.iter().filter(|_| collision.is_none()))
+        {
             mdx.extend(x.to_le_bytes());
         }
         if let Some(map) = lightmap {
@@ -479,12 +527,13 @@ fn encode_mesh_block(
     mdx.resize(guard + stride, 0);
     floats(mdx, guard, &[1e7; 3]); // guard vertex
     let center = center.map(|x| x / vertices.len() as f64);
-    let faces = mesh + mesh_size;
+    let mesh_end = mesh + mesh_size;
+    let faces = mesh_end + collision.map_or(0, AabbTileMesh::section_size);
     let index_pointer = faces + triangles.len() * 32;
     let positions = index_pointer + 4;
     let index_count = positions + vertices.len() * 12;
     let indices = index_count + 8;
-    let header = &mut out[mesh..faces];
+    let header = &mut out[mesh..mesh_end];
     word(header, 0, mesh_ptr[0]);
     word(header, 4, mesh_ptr[1]);
     array(header, 8, faces, triangles.len());
@@ -517,9 +566,17 @@ fn encode_mesh_block(
         short(header, 306, 2);
         header[308] = 1;
     }
-    header[313] = 1;
+    header[313] = u8::from(collision.is_none());
+    if collision.is_some() {
+        word(header, 256, 0x21); // XYZ and normal only
+        word(header, 272, u32::MAX);
+        short(header, 306, 0);
+    }
     word(header, header.len() - 8, mdx_start as u32);
     word(header, header.len() - 4, positions as u32);
+    if let Some(collision) = collision {
+        collision.write(out, mesh_end);
+    }
     word(out, index_pointer, indices as u32);
     word(out, index_count, (triangles.len() * 3) as u32);
     word(out, index_count + 4, 98); // counter used by the canonical tile writer
@@ -555,7 +612,11 @@ fn encode_mesh_block(
                 -normal.iter().zip(a).map(|(x, y)| x * y).sum::<f64>(),
             )?],
         );
-        word(out, record + 16, 1);
+        word(
+            out,
+            record + 16,
+            collision.map_or(1, |mesh| mesh.surfaces[i]),
+        );
         for edge in 0..3 {
             let from = face[edge];
             let to = face[(edge + 1) % 3];
@@ -581,6 +642,6 @@ fn encode_mesh_block(
             short(out, indices + (i * 3 + edge) * 2, from);
         }
     }
-    floats(out, faces - 16, &[finite(area)?]);
+    floats(out, mesh_end - 16, &[finite(area)?]);
     Ok((min, max))
 }
