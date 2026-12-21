@@ -1,0 +1,24 @@
+name: Verify held BioWare formats batch on native Intel macOS
+on:
+  push:
+    branches: [cairo/verify-held-55a5123-intel]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: macos-15-intel
+    env:
+      RUSTFLAGS: -D warnings
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 55a5123c42bf9f38bddc3a13d27b9a1703e2c2b3
+          persist-credentials: false
+      - name: Verify source commit and native architecture
+        run: |
+          test "$(git rev-parse HEAD)" = 55a5123c42bf9f38bddc3a13d27b9a1703e2c2b3
+          test "$(uname -m)" = x86_64
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --locked --workspace --all-targets
+      - run: cargo test --locked --workspace
