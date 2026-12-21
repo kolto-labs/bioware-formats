@@ -6,6 +6,9 @@ use std::{borrow::Cow, fmt};
 
 use aurora_formats::block_compression::BlockCompression;
 
+mod flipbook;
+pub use flipbook::{Flipbook, FrameGrid};
+
 const HEADER_SIZE: usize = 128;
 const RESERVED_SIZE: usize = HEADER_SIZE - 14;
 
@@ -297,17 +300,27 @@ impl Header {
         self.validate()?;
         let sizes = level_sizes(self.format, self.width, image_height, self.mip_count)?;
         validate_txi(txi)?;
-        for chain in chains {
-            if chain.iter().map(Vec::len).ne(sizes.iter().copied()) {
-                return Err(TpcError("TPC mip data size does not match its dimensions"));
-            }
-        }
         let compressed_len = if self.format.is_compressed() {
             u32::try_from(sizes[0]).map_err(|_| TpcError("compressed base level is too large"))?
         } else {
             0
         };
 
+        self.write_payload(compressed_len, chains, &sizes, txi)
+    }
+
+    fn write_payload(
+        &self,
+        compressed_len: u32,
+        chains: &[Vec<Vec<u8>>],
+        sizes: &[usize],
+        txi: &[u8],
+    ) -> Result<Vec<u8>, TpcError> {
+        for chain in chains {
+            if chain.iter().map(Vec::len).ne(sizes.iter().copied()) {
+                return Err(TpcError("TPC mip data size does not match its dimensions"));
+            }
+        }
         let mut bytes = Vec::new();
         bytes.extend_from_slice(&compressed_len.to_le_bytes());
         bytes.extend_from_slice(&self.alpha_test.to_le_bytes());
@@ -484,7 +497,7 @@ fn alpha_palette(a: u8, b: u8) -> [u8; 8] {
     colors
 }
 
-fn validate_txi(bytes: &[u8]) -> Result<(), TpcError> {
+fn txi_text(bytes: &[u8]) -> Result<&[u8], TpcError> {
     let end = bytes
         .iter()
         .rposition(|&byte| byte != 0)
@@ -497,6 +510,11 @@ fn validate_txi(bytes: &[u8]) -> Result<(), TpcError> {
         return Err(TpcError("TPC trailing data is not ASCII TXI"));
     }
 
+    Ok(text)
+}
+
+fn validate_txi(bytes: &[u8]) -> Result<(), TpcError> {
+    let text = txi_text(bytes)?;
     for line in text.split(|byte| matches!(byte, b'\r' | b'\n')) {
         let mut words = line
             .split(u8::is_ascii_whitespace)
@@ -508,7 +526,7 @@ fn validate_txi(bytes: &[u8]) -> Result<(), TpcError> {
                 .next()
                 .is_some_and(|word| word.eq_ignore_ascii_case(b"cycle"))
         {
-            return Err(TpcError("animated TPC frame layouts are unsupported"));
+            return Err(TpcError("use Flipbook for animated TPC frame layouts"));
         }
     }
     Ok(())

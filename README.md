@@ -146,6 +146,13 @@ engine or exporting them to another format, apply that format's face
 orientation at that boundary. The TPC writer keeps the native order, alpha
 test, reserved header bytes and embedded TXI.
 
+Use `Flipbook::parse` and `Flipbook::to_bytes` for compressed BC1 and BC3
+animations with a `proceduretype cycle` TXI. `grid()` reads the frame columns,
+rows and playback rate. The file stores a complete mip chain for each
+frame even though the header mip count is one. `decode_frame_mip` decodes
+one stored frame and mip without rearranging its rows. The writer preserves
+native frame order, the alpha test, reserved bytes and the original TXI.
+
 Use `odyssey_formats::dds` to interchange single-layer BC1 or BC3 levels with
 tools that read legacy DXT1 or DXT5 DDS. It copies the compressed blocks in
 mip order. TXI and the TPC alpha-test value stay with the source texture.
