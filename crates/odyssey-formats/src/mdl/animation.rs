@@ -15,6 +15,45 @@ pub struct Keyframe<const N: usize> {
     pub value: [f32; N],
 }
 
+/// An orientation key storing the original Odyssey 11/11/10-bit word.
+#[derive(Clone, Copy, Debug)]
+pub struct PackedOrientationKey {
+    pub time: f32,
+    pub word: u32,
+}
+
+impl PackedOrientationKey {
+    /// Quantize a unit XYZW quaternion using the non-negative W hemisphere.
+    pub fn from_quaternion(time: f32, rotation: [f32; 4]) -> Result<Self> {
+        validate_orientation(rotation)?;
+        let [mut x, mut y, mut z, w] = rotation;
+        if w < 0. {
+            [x, y, z] = [-x, -y, -z];
+        }
+        let component =
+            |value: f32, scale: f64| ((1. + f64::from(value.clamp(-1., 1.))) * scale) as u32;
+        let word = component(x, 1023.) | (component(y, 1023.) << 11) | (component(z, 511.) << 22);
+        Ok(Self { time, word })
+    }
+}
+
+/// Decode Odyssey's packed orientation to XYZW. The scalar component is implicit.
+pub fn decode_packed_orientation(word: u32) -> [f32; 4] {
+    let x = (word & 0x7ff) as f32 / 1023. - 1.;
+    let y = ((word >> 11) & 0x7ff) as f32 / 1023. - 1.;
+    let z = (word >> 22) as f32 / 511. - 1.;
+    let w = (1. - (x * x + y * y + z * z)).max(0.).sqrt();
+    [x, y, z, w]
+}
+
+fn validate_orientation(rotation: [f32; 4]) -> Result<()> {
+    let square_length = rotation.iter().map(|value| value * value).sum::<f32>();
+    if !square_length.is_finite() || (square_length - 1.).abs() > 0.001 {
+        return Err(invalid("orientation keys must be unit quaternions"));
+    }
+    Ok(())
+}
+
 /// Transform keys for a model node.
 #[derive(Clone, Copy, Debug)]
 pub enum AnimationTrack<'a> {
@@ -67,6 +106,7 @@ pub struct TileAnimation<'a> {
 #[derive(Clone, Copy, Debug)]
 pub enum TileNodeTrack<'a> {
     Transform(AnimationTrack<'a>),
+    PackedOrientation(&'a [PackedOrientationKey]),
     /// Non-negative particle births per second on an emitter node.
     EmitterBirthRate(&'a [Keyframe<1>]),
 }
@@ -344,7 +384,8 @@ fn write_node(
             TileNodeTrack::Transform(
                 AnimationTrack::Position(_) | AnimationTrack::PositionBezier(_),
             ) => 0,
-            TileNodeTrack::Transform(AnimationTrack::Orientation(_)) => 1,
+            TileNodeTrack::Transform(AnimationTrack::Orientation(_))
+            | TileNodeTrack::PackedOrientation(_) => 1,
             TileNodeTrack::Transform(AnimationTrack::Scale(_) | AnimationTrack::ScaleBezier(_)) => {
                 2
             }
@@ -366,12 +407,19 @@ fn write_node(
                 write_track(mdl, at, data, 8, keys, length, true)?
             }
             TileNodeTrack::Transform(AnimationTrack::Orientation(keys)) => {
-                if keys.iter().any(|key| {
-                    (key.value.iter().map(|value| value * value).sum::<f32>() - 1.).abs() > 0.001
-                }) {
-                    return Err(invalid("orientation keys must be unit quaternions"));
+                for key in keys {
+                    validate_orientation(key.value)?;
                 }
                 write_track(mdl, at, data, 20, keys, length, false)?;
+            }
+            TileNodeTrack::PackedOrientation(keys) => {
+                validate_times(keys.iter().map(|key| key.time), keys.len(), length)?;
+                let data = reserve_track(mdl, at, data, 20, keys.len(), 1, 2)?;
+                let values = data + 4 * keys.len();
+                for (i, key) in keys.iter().enumerate() {
+                    floats(mdl, data + 4 * i, &[key.time]);
+                    word(mdl, values + 4 * i, key.word);
+                }
             }
             TileNodeTrack::Transform(AnimationTrack::Scale(keys)) => {
                 write_track(mdl, at, data, 36, keys, length, false)?
@@ -402,46 +450,67 @@ fn write_track<const N: usize>(
     length: f32,
     bezier: bool,
 ) -> Result<()> {
-    if keys.is_empty() || keys.len() > MAX_KEYS {
-        return Err(invalid("animation track has an invalid number of keys"));
-    }
-    if keys.iter().any(|key| {
-        !key.time.is_finite()
-            || key.time < 0.
-            || key.time > length
-            || key.value.iter().any(|value| !value.is_finite())
-    }) || keys.windows(2).any(|pair| pair[0].time >= pair[1].time)
+    validate_times(keys.iter().map(|key| key.time), keys.len(), length)?;
+    if keys
+        .iter()
+        .any(|key| key.value.iter().any(|value| !value.is_finite()))
     {
-        return Err(invalid(
-            "animation keys must be finite and strictly ordered within the clip",
-        ));
+        return Err(invalid("animation key values must be finite"));
     }
-
-    let key_index = (mdl.len() - start) / 4;
-    let value_index = key_index + keys.len();
-    let end = value_index + N * keys.len();
-    if end > u16::MAX as usize {
-        return Err(invalid(
-            "animation node exceeds its 16-bit controller data indexes",
-        ));
-    }
-    let data = reserve(mdl, (N + 1) * keys.len() * 4)?;
+    let columns = if bezier {
+        (N as u8 / 3) | 0x10
+    } else {
+        N as u8
+    };
+    let data = reserve_track(mdl, at, start, kind, keys.len(), N, columns)?;
     let values = data + 4 * keys.len();
     for (i, key) in keys.iter().enumerate() {
         floats(mdl, data + 4 * i, &[key.time]);
         floats(mdl, values + 4 * N * i, &key.value);
     }
+    Ok(())
+}
+
+fn validate_times(times: impl Iterator<Item = f32>, count: usize, length: f32) -> Result<()> {
+    if !(1..=MAX_KEYS).contains(&count) {
+        return Err(invalid("animation track has an invalid number of keys"));
+    }
+    let mut previous = f32::NEG_INFINITY;
+    for time in times {
+        if !time.is_finite() || time < 0. || time > length || time <= previous {
+            return Err(invalid(
+                "animation keys must be finite and strictly ordered within the clip",
+            ));
+        }
+        previous = time;
+    }
+    Ok(())
+}
+
+fn reserve_track(
+    mdl: &mut Vec<u8>,
+    at: usize,
+    start: usize,
+    kind: u32,
+    count: usize,
+    words_per_value: usize,
+    columns: u8,
+) -> Result<usize> {
+    let key_index = (mdl.len() - start) / 4;
+    let value_index = key_index + count;
+    if value_index + words_per_value * count > u16::MAX as usize {
+        return Err(invalid(
+            "animation node exceeds its 16-bit controller data indexes",
+        ));
+    }
+    let data = reserve(mdl, (words_per_value + 1) * count * 4)?;
     word(mdl, at, kind);
     short(mdl, at + 4, u16::MAX);
-    short(mdl, at + 6, keys.len() as u16);
+    short(mdl, at + 6, count as u16);
     short(mdl, at + 8, key_index as u16);
     short(mdl, at + 10, value_index as u16);
-    mdl[at + 12] = if bezier {
-        (N as u8 / 3) | 0x10
-    } else {
-        N as u8
-    };
-    Ok(())
+    mdl[at + 12] = columns;
+    Ok(data)
 }
 
 fn write_name(mdl: &mut [u8], at: usize, name: &str) -> Result<()> {
@@ -709,6 +778,78 @@ mod tests {
             }],
         )
         .is_err());
+    }
+
+    #[test]
+    fn packed_orientation_uses_one_word_with_marker_two_in_both_editions() {
+        use crate::mdl::{encode_animated_tile_hierarchy, StaticTileMesh, TileHierarchy};
+
+        let identity = PackedOrientationKey::from_quaternion(0., [0., 0., 0., 1.]).unwrap();
+        assert_eq!(identity.word, 1023 | (1023 << 11) | (511 << 22));
+        let q = [0., 0., 0.6, -0.8];
+        let turn = PackedOrientationKey::from_quaternion(1., q).unwrap();
+        assert_eq!(
+            turn.word,
+            PackedOrientationKey::from_quaternion(1., q.map(|v| -v))
+                .unwrap()
+                .word
+        );
+        let [x, y, z, w] = decode_packed_orientation(turn.word);
+        assert_eq!([x, y], [0.; 2]);
+        assert!((z + 0.6).abs() < 0.002 && (w - 0.8).abs() < 0.002);
+
+        let mesh = StaticTileMesh {
+            node_name: "floor",
+            texture: "stone",
+            vertices: &VERTICES,
+            triangles: &FACES,
+            lightmap: None,
+        };
+        let packed = [identity, turn];
+        let scales = [Keyframe {
+            time: 0.,
+            value: [1.],
+        }];
+        let tracks = [
+            TileNodeTrack::PackedOrientation(&packed),
+            TileNodeTrack::Transform(AnimationTrack::Scale(&scales)),
+        ];
+        let clip = TileHierarchyAnimation {
+            name: "turn",
+            length: 1.,
+            transition_time: 0.,
+            events: &[],
+            nodes: &[TileAnimationNode {
+                node_name: "floor",
+                tracks: &tracks,
+            }],
+        };
+        for edition in [Edition::K1, Edition::K2] {
+            let pair = encode_animated_tile_hierarchy(
+                edition,
+                "room",
+                &[mesh],
+                None,
+                &[],
+                &[],
+                TileHierarchy::default(),
+                &[clip],
+            )
+            .unwrap();
+            let data = &pair.mdl[FILE_PREFIX..];
+            let read = |at| u32::from_le_bytes(data[at..at + 4].try_into().unwrap()) as usize;
+            let h = |at| u16::from_le_bytes(data[at..at + 2].try_into().unwrap()) as usize;
+            let root = read(read(read(88)) + 40);
+            let child = read(read(root + 44));
+            let controllers = read(child + 56);
+            let values = read(child + 68);
+            assert_eq!(read(controllers), 20);
+            assert_eq!(data[controllers + 12], 2);
+            assert_eq!(h(controllers + 10), 2);
+            assert_eq!(read(values + 8), identity.word as usize);
+            assert_eq!(read(values + 12), turn.word as usize);
+            assert_eq!(h(controllers + 16 + 8), 4);
+        }
     }
 
     #[test]

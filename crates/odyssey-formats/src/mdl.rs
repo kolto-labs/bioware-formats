@@ -14,8 +14,9 @@ mod light;
 mod material;
 
 pub use animation::{
-    Animation, AnimationEvent, AnimationTrack, Keyframe, TileAnimation, TileAnimationMesh,
-    TileAnimationNode, TileHierarchyAnimation, TileNodeTrack,
+    decode_packed_orientation, Animation, AnimationEvent, AnimationTrack, Keyframe,
+    PackedOrientationKey, TileAnimation, TileAnimationMesh, TileAnimationNode,
+    TileHierarchyAnimation, TileNodeTrack,
 };
 pub use collision::{AabbEntry, AabbKind, AabbTileMesh};
 pub use emitter::{StaticEmitterController, StaticTileEmitter};
