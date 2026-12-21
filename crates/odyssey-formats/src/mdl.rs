@@ -25,7 +25,7 @@ pub use collision::{AabbEntry, AabbKind, AabbTileMesh};
 pub use dangly::DanglyMesh;
 use dangly::MeshExtension;
 pub use emitter::{emitter_animation_columns, StaticEmitterController, StaticTileEmitter};
-pub use hierarchy::{TileGroup, TileHierarchy, TileParent};
+pub use hierarchy::{TileGroup, TileHierarchy, TileParent, TileReference};
 pub use light::{StaticTileLight, TileFlare};
 pub use material::{
     replace_pc_model_material, set_pc_model_uv_animations, MaterialSlot, MeshUvAnimation,
@@ -492,6 +492,7 @@ pub fn encode_static_tile_hierarchy(
         hierarchy,
         &[],
         &[],
+        &[],
     )
     .map(|(model, _, _)| model)
 }
@@ -573,8 +574,38 @@ pub fn encode_animated_tile_hierarchy_with_skin(
     dangly: &[DanglyMesh<'_>],
     skins: &[SkinMesh<'_>],
 ) -> Result<ModelBytes> {
+    encode_animated_tile_hierarchy_with_references(
+        edition,
+        name,
+        meshes,
+        collision,
+        lights,
+        emitters,
+        hierarchy,
+        animations,
+        dangly,
+        skins,
+        &[],
+    )
+}
+
+/// Encode PC Odyssey tile models with references attached to the root or dummy groups.
+#[allow(clippy::too_many_arguments)]
+pub fn encode_animated_tile_hierarchy_with_references(
+    edition: Edition,
+    name: &str,
+    meshes: &[StaticTileMesh<'_>],
+    collision: Option<&AabbTileMesh<'_>>,
+    lights: &[StaticTileLight<'_>],
+    emitters: &[StaticTileEmitter<'_>],
+    hierarchy: TileHierarchy<'_>,
+    animations: &[TileHierarchyAnimation<'_>],
+    dangly: &[DanglyMesh<'_>],
+    skins: &[SkinMesh<'_>],
+    references: &[TileReference<'_>],
+) -> Result<ModelBytes> {
     let (mut model, mut names, layout) = encode_tile_hierarchy(
-        edition, name, meshes, collision, lights, emitters, hierarchy, dangly, skins,
+        edition, name, meshes, collision, lights, emitters, hierarchy, dangly, skins, references,
     )?;
     if collision.is_some() {
         names[1 + meshes.len()] = "";
@@ -606,6 +637,7 @@ fn encode_tile_hierarchy<'a>(
     hierarchy: TileHierarchy<'a>,
     dangly: &[DanglyMesh<'_>],
     skins: &[SkinMesh<'_>],
+    references: &[TileReference<'a>],
 ) -> Result<(ModelBytes, Vec<&'a str>, hierarchy::Layout)> {
     let render_count = meshes.len();
     let mut prepared = Vec::with_capacity(skins.len());
@@ -644,7 +676,8 @@ fn encode_tile_hierarchy<'a>(
     });
     let meshes = meshes.iter().chain(collision_mesh.iter());
     let mesh_count = render_count + usize::from(collision.is_some());
-    let node_count = mesh_count + lights.len() + emitters.len() + hierarchy.groups.len();
+    let node_count =
+        mesh_count + lights.len() + emitters.len() + references.len() + hierarchy.groups.len();
     if !resref(name) || node_count == 0 || node_count > u16::MAX as usize {
         return Err(invalid(
             "expected a valid tile name and one or more child nodes",
@@ -677,6 +710,12 @@ fn encode_tile_hierarchy<'a>(
         }
         emitter.validate()?;
     }
+    for reference in references {
+        if !resref(reference.node_name) || !names.insert(reference.node_name.to_ascii_lowercase()) {
+            return Err(invalid("tile node names must be valid and distinct"));
+        }
+        reference.validate()?;
+    }
     for group in hierarchy.groups {
         if !resref(group.name) || !names.insert(group.name.to_ascii_lowercase()) {
             return Err(invalid("tile node names must be valid and distinct"));
@@ -694,6 +733,7 @@ fn encode_tile_hierarchy<'a>(
         .chain(meshes.clone().map(|mesh| mesh.node_name))
         .chain(lights.iter().map(|light| light.node_name))
         .chain(emitters.iter().map(|emitter| emitter.node_name))
+        .chain(references.iter().map(|reference| reference.node_name))
         .chain(hierarchy.groups.iter().map(|group| group.name))
         .collect();
     let layout = hierarchy::Layout::new(&ordered_names, hierarchy)?;
@@ -770,7 +810,8 @@ fn encode_tile_hierarchy<'a>(
             .ok_or_else(|| invalid("MDL size exceeds format limits"))?;
     }
     mdl_size = mdl_size
-        .checked_add(hierarchy.groups.len() * hierarchy::group_size())
+        .checked_add(references.len() * hierarchy::reference_size())
+        .and_then(|size| size.checked_add(hierarchy.groups.len() * hierarchy::group_size()))
         .ok_or_else(|| invalid("MDL size exceeds format limits"))?;
     let mdl_len = u32::try_from(mdl_size).map_err(|_| invalid("MDL size exceeds format limits"))?;
     let mdx_len = u32::try_from(mdx_size).map_err(|_| invalid("MDX size exceeds format limits"))?;
@@ -852,12 +893,18 @@ fn encode_tile_hierarchy<'a>(
         emitter.write(out, child);
         child += emitter.block_size();
     }
+    let reference_start = mesh_count + lights.len() + emitters.len() + 1;
+    for (index, reference) in references.iter().enumerate() {
+        offsets.push(child);
+        reference.write(out, child, (reference_start + index) as u16);
+        child += hierarchy::reference_size();
+    }
     for (index, group) in hierarchy.groups.iter().enumerate() {
         offsets.push(child);
         hierarchy::write_group(
             out,
             child,
-            (mesh_count + lights.len() + emitters.len() + index + 1) as u16,
+            (reference_start + references.len() + index) as u16,
             group,
         );
         child += hierarchy::group_size();
