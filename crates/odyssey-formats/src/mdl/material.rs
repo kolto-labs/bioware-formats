@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::io::Result;
 
 use super::{invalid, pc_model_geometry, resref, MDL_PREAMBLE};
@@ -9,6 +9,8 @@ const SUPERMODEL_NAME: std::ops::Range<usize> = 136..168;
 const FLAG_HEADER: u16 = 0x0001;
 const FLAG_MESH: u16 = 0x0020;
 const MATERIAL_WIDTH: usize = 32;
+const UV_ANIMATION_OFFSET: usize = NODE_HEADER + 232;
+const UV_ANIMATION_SIZE: usize = 20;
 
 /// A material resource name attached to a PC Odyssey mesh.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -62,7 +64,118 @@ fn word_at(bytes: &[u8], at: usize) -> usize {
     u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap()) as usize
 }
 
+/// Native UV animation fields on a PC Odyssey render mesh.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct MeshUvAnimation {
+    pub enabled: bool,
+    pub direction: [f32; 2],
+    pub jitter: f32,
+    pub jitter_speed: f32,
+}
+
+impl MeshUvAnimation {
+    fn coefficients(self) -> [f32; 4] {
+        [
+            self.direction[0],
+            self.direction[1],
+            self.jitter,
+            self.jitter_speed,
+        ]
+    }
+}
+
+/// Set UV animation on named geometry meshes while preserving all other MDL bytes.
+///
+/// Each requested name must identify exactly one local mesh. All fields are
+/// validated before the first write. The companion MDX is independent.
+pub fn set_pc_model_uv_animations(
+    mdl: &mut [u8],
+    animations: &[(&str, MeshUvAnimation)],
+) -> Result<()> {
+    if animations.is_empty() {
+        return Ok(());
+    }
+    let mut targets = HashMap::with_capacity(animations.len());
+    for &(name, animation) in animations {
+        if name.is_empty()
+            || name.contains('\0')
+            || !animation.coefficients().into_iter().all(f32::is_finite)
+        {
+            return Err(invalid(
+                "expected a mesh name and finite UV animation values",
+            ));
+        }
+        if targets
+            .insert(name.to_ascii_lowercase(), animation)
+            .is_some()
+        {
+            return Err(invalid("duplicate UV animation target"));
+        }
+    }
+
+    let geometry = pc_model_geometry(mdl)?;
+    let names = word_at(geometry, 184);
+    let name_count = word_at(geometry, 188);
+    let mut found = HashSet::new();
+    let mut writes = Vec::with_capacity(animations.len());
+    visit_meshes(geometry, |offset, bytes| {
+        let index = u16::from_le_bytes([bytes[4], bytes[5]]) as usize;
+        let name_offset = (index < name_count)
+            .then_some(names)
+            .and_then(|start| start.checked_add(index * 4))
+            .and_then(|at| geometry.get(at..))
+            .and_then(|slice| slice.get(..4))
+            .map(|entry| word_at(entry, 0))
+            .ok_or_else(|| invalid("invalid mesh name index"))?;
+        let encoded = geometry
+            .get(name_offset..)
+            .and_then(|bytes| bytes.split_inclusive(|&byte| byte == 0).next())
+            .and_then(|name| name.strip_suffix(&[0]))
+            .ok_or_else(|| invalid("invalid mesh name"))?;
+        let name = String::from_utf8_lossy(encoded).to_ascii_lowercase();
+        if let Some(animation) = targets.get(&name) {
+            if !found.insert(name) {
+                return Err(invalid("UV animation target matches more than one mesh"));
+            }
+            bytes
+                .get(UV_ANIMATION_OFFSET..UV_ANIMATION_OFFSET + UV_ANIMATION_SIZE)
+                .ok_or_else(|| invalid("truncated mesh UV animation fields"))?;
+            writes.push((MDL_PREAMBLE + offset + UV_ANIMATION_OFFSET, *animation));
+        }
+        Ok(())
+    })?;
+    if writes.len() != animations.len() {
+        return Err(invalid("UV animation target mesh not found"));
+    }
+
+    for (offset, animation) in writes {
+        let data = &mut mdl[offset..offset + UV_ANIMATION_SIZE];
+        data[..4].copy_from_slice(&u32::from(animation.enabled).to_le_bytes());
+        for (field, value) in data[4..].chunks_exact_mut(4).zip(animation.coefficients()) {
+            field.copy_from_slice(&value.to_le_bytes());
+        }
+    }
+    Ok(())
+}
+
 fn matching_slots(geometry: &[u8], slot: MaterialSlot, from: &str) -> Result<Vec<(usize, usize)>> {
+    let mut fields = Vec::new();
+    visit_meshes(geometry, |offset, bytes| {
+        let start = slot.offset();
+        let name = bytes
+            .get(start..start + MATERIAL_WIDTH)
+            .ok_or_else(|| invalid("truncated mesh material slot"))?;
+        if let Some(end) = name.iter().position(|&byte| byte == 0) {
+            if name[..end].eq_ignore_ascii_case(from.as_bytes()) {
+                fields.push((offset + start, end));
+            }
+        }
+        Ok(())
+    })?;
+    Ok(fields)
+}
+
+fn visit_meshes(geometry: &[u8], mut visit: impl FnMut(usize, &[u8]) -> Result<()>) -> Result<()> {
     let node_count = word_at(geometry, 44);
     let supermodel = geometry
         .get(SUPERMODEL_NAME)
@@ -81,7 +194,6 @@ fn matching_slots(geometry: &[u8], slot: MaterialSlot, from: &str) -> Result<Vec
     let root = word_at(geometry, 40);
     let mut pending = vec![(root, None)];
     let mut visited = HashSet::from([root]);
-    let mut fields = Vec::new();
     while let Some((offset, parent)) = pending.pop() {
         let bytes = geometry
             .get(offset..)
@@ -95,15 +207,7 @@ fn matching_slots(geometry: &[u8], slot: MaterialSlot, from: &str) -> Result<Vec
             return Err(invalid("invalid model node header or parent"));
         }
         if flags & FLAG_MESH != 0 {
-            let start = slot.offset();
-            let name = bytes
-                .get(start..start + MATERIAL_WIDTH)
-                .ok_or_else(|| invalid("truncated mesh material slot"))?;
-            if let Some(end) = name.iter().position(|&byte| byte == 0) {
-                if name[..end].eq_ignore_ascii_case(from.as_bytes()) {
-                    fields.push((offset + start, end));
-                }
-            }
+            visit(offset, bytes)?;
         }
         let children = word_at(node, 48);
         if children > local_limit || children != word_at(node, 52) {
@@ -126,13 +230,57 @@ fn matching_slots(geometry: &[u8], slot: MaterialSlot, from: &str) -> Result<Vec
     if !has_supermodel && visited.len() != node_count {
         return Err(invalid("model node count does not match its geometry tree"));
     }
-    Ok(fields)
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::mdl::{encode_static_mesh, Edition, Vertex};
+
+    #[test]
+    fn changes_only_the_named_mesh_uv_animation() {
+        let vertices = [[0., 0., 0.], [1., 0., 0.], [0., 1., 0.]].map(|position| Vertex {
+            position,
+            normal: [0., 0., 1.],
+            uv: [position[0], position[1]],
+        });
+        let settings = MeshUvAnimation {
+            enabled: true,
+            direction: [-0.125, 0.25],
+            jitter: 0.0625,
+            jitter_speed: 2.,
+        };
+        for edition in [Edition::K1, Edition::K2] {
+            let mut mdl = encode_static_mesh(edition, "room", "stone", &vertices, &[[0, 1, 2]])
+                .unwrap()
+                .mdl;
+            let original = mdl.clone();
+            assert!(set_pc_model_uv_animations(
+                &mut mdl,
+                &[("mesh", settings), ("missing", settings)]
+            )
+            .is_err());
+            assert_eq!(mdl, original);
+            let geom = &original[MDL_PREAMBLE..];
+            let root = word_at(geom, 40);
+            let child = word_at(geom, word_at(geom, root + 44));
+            let start = MDL_PREAMBLE + child + UV_ANIMATION_OFFSET;
+            let end = start + UV_ANIMATION_SIZE;
+            set_pc_model_uv_animations(&mut mdl, &[("MESH", settings)]).unwrap();
+            assert_eq!(&mdl[..start], &original[..start]);
+            assert_eq!(&mdl[end..], &original[end..]);
+            assert_eq!(word_at(&mdl, start), 1);
+            for (slot, coefficient) in settings.coefficients().into_iter().enumerate() {
+                assert_eq!(
+                    word_at(&mdl, start + 4 + slot * 4),
+                    coefficient.to_bits() as usize
+                );
+            }
+            set_pc_model_uv_animations(&mut mdl, &[("mesh", MeshUvAnimation::default())]).unwrap();
+            assert_eq!(mdl, original);
+        }
+    }
 
     #[test]
     fn replaces_local_material_with_inherited_node_count() {

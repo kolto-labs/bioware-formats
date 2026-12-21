@@ -27,7 +27,9 @@ use dangly::MeshExtension;
 pub use emitter::{emitter_animation_columns, StaticEmitterController, StaticTileEmitter};
 pub use hierarchy::{TileGroup, TileHierarchy, TileParent};
 pub use light::{StaticTileLight, TileFlare};
-pub use material::{replace_pc_model_material, MaterialSlot};
+pub use material::{
+    replace_pc_model_material, set_pc_model_uv_animations, MaterialSlot, MeshUvAnimation,
+};
 pub use skin::{SkinInfluence, SkinMesh};
 
 const K1_MODEL_LAYOUT: [u32; 2] = [4_273_776, 4_216_096];
