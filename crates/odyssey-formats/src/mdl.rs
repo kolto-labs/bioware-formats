@@ -26,7 +26,7 @@ pub use collision::{AabbEntry, AabbKind, AabbTileMesh};
 pub use dangly::DanglyMesh;
 use dangly::MeshExtension;
 pub use emitter::{emitter_animation_columns, StaticEmitterController, StaticTileEmitter};
-pub use hierarchy::{TileGroup, TileHierarchy, TileParent, TileReference};
+pub use hierarchy::{TileGroup, TileHierarchy, TileMeshTransform, TileParent, TileReference};
 pub use light::{StaticTileLight, TileFlare};
 pub use material::{
     replace_pc_model_material, set_pc_model_uv_animations, MaterialSlot, MeshUvAnimation,
@@ -492,6 +492,7 @@ pub fn encode_static_tile_hierarchy(
         &[],
         &[],
         &[],
+        &[],
     )
     .map(|(model, _, _)| model)
 }
@@ -639,6 +640,40 @@ pub fn encode_animated_tile_hierarchy_with_lightsabers(
     lightsabers: &[LightsaberMesh<'_>],
     references: &[TileReference<'_>],
 ) -> Result<ModelBytes> {
+    encode_animated_tile_hierarchy_with_mesh_transforms(
+        edition,
+        name,
+        meshes,
+        collision,
+        lights,
+        emitters,
+        hierarchy,
+        animations,
+        dangly,
+        skins,
+        lightsabers,
+        references,
+        &[],
+    )
+}
+
+/// Encode local render-mesh transforms alongside the existing tile node types.
+#[allow(clippy::too_many_arguments)]
+pub fn encode_animated_tile_hierarchy_with_mesh_transforms(
+    edition: Edition,
+    name: &str,
+    meshes: &[StaticTileMesh<'_>],
+    collision: Option<&AabbTileMesh<'_>>,
+    lights: &[StaticTileLight<'_>],
+    emitters: &[StaticTileEmitter<'_>],
+    hierarchy: TileHierarchy<'_>,
+    animations: &[TileHierarchyAnimation<'_>],
+    dangly: &[DanglyMesh<'_>],
+    skins: &[SkinMesh<'_>],
+    lightsabers: &[LightsaberMesh<'_>],
+    references: &[TileReference<'_>],
+    mesh_transforms: &[TileMeshTransform],
+) -> Result<ModelBytes> {
     let (mut model, mut names, layout) = encode_tile_hierarchy(
         edition,
         name,
@@ -651,6 +686,7 @@ pub fn encode_animated_tile_hierarchy_with_lightsabers(
         skins,
         lightsabers,
         references,
+        mesh_transforms,
     )?;
     if !lightsabers.is_empty() {
         model.mdl[MDL_PREAMBLE + 80] = ModelClassification::Lightsaber as u8;
@@ -687,8 +723,19 @@ fn encode_tile_hierarchy<'a>(
     skins: &[SkinMesh<'_>],
     lightsabers: &[LightsaberMesh<'_>],
     references: &[TileReference<'a>],
+    mesh_transforms: &[TileMeshTransform],
 ) -> Result<(ModelBytes, Vec<&'a str>, hierarchy::Layout)> {
     let render_count = meshes.len();
+    let mut poses = vec![None; render_count + usize::from(collision.is_some())];
+    for &transform in mesh_transforms {
+        let slot = poses
+            .get_mut(transform.mesh_index)
+            .filter(|_| transform.mesh_index < render_count)
+            .ok_or_else(|| invalid("transform index outside render meshes"))?;
+        if slot.replace(transform).is_some() {
+            return Err(invalid("duplicate render mesh transform"));
+        }
+    }
     let mut prepared = Vec::with_capacity(skins.len());
     let mut extensions = vec![MeshExtension::None; meshes.len()];
     for &deform in dangly {
@@ -798,7 +845,7 @@ fn encode_tile_hierarchy<'a>(
         .chain(references.iter().map(|reference| reference.node_name))
         .chain(hierarchy.groups.iter().map(|group| group.name))
         .collect();
-    let layout = hierarchy::Layout::new(&ordered_names, render_count, hierarchy)?;
+    let layout = hierarchy::Layout::new(&ordered_names, render_count, hierarchy, &poses)?;
     if !skins.is_empty() {
         let order = layout.preorder();
         for &skin in skins {
@@ -847,7 +894,11 @@ fn encode_tile_hierarchy<'a>(
     for (index, mesh) in meshes.clone().enumerate() {
         let aabb = collision.filter(|_| index == render_count);
         mdl_size = mdl_size
-            .checked_add(mesh_block_size(mesh_size, mesh) + extensions[index].size())
+            .checked_add(
+                mesh_block_size(mesh_size, mesh)
+                    + extensions[index].size()
+                    + poses[index].map_or(0, TileMeshTransform::controller_size),
+            )
             .ok_or_else(|| invalid("MDL size exceeds format limits"))?;
         let skin_bytes = if matches!(extensions[index], MeshExtension::Skin(_)) {
             skin::MDX_BYTES
@@ -935,7 +986,13 @@ fn encode_tile_hierarchy<'a>(
             min[axis] = min[axis].min(mesh_min[axis]);
             max[axis] = max[axis].max(mesh_max[axis]);
         }
-        child += mesh_block_size(mesh_size, input) + extension.size();
+        let mesh_end = child + mesh_block_size(mesh_size, input) + extension.size();
+        child = if let Some(pose) = poses[index] {
+            pose.write(out, child, (index + 1) as u16, mesh_end);
+            mesh_end + pose.controller_size()
+        } else {
+            mesh_end
+        };
     }
     for (i, light) in lights.iter().enumerate() {
         let index = mesh_count + i;
@@ -974,7 +1031,8 @@ fn encode_tile_hierarchy<'a>(
         child += hierarchy::group_size();
     }
     layout.write_links(out, &offsets);
-    if !hierarchy.groups.is_empty() && mesh_count != 0 {
+    let has_node_transforms = !hierarchy.groups.is_empty() || !mesh_transforms.is_empty();
+    if has_node_transforms && mesh_count != 0 {
         min = [f32::INFINITY; 3];
         max = [f32::NEG_INFINITY; 3];
         for (id, mesh) in meshes.clone().enumerate() {
@@ -996,7 +1054,7 @@ fn encode_tile_hierarchy<'a>(
         max = [0.; 3];
     }
     let center = std::array::from_fn(|i| (f64::from(min[i]) + f64::from(max[i])) * 0.5);
-    let radius = if hierarchy.groups.is_empty() {
+    let radius = if !has_node_transforms {
         meshes.clone().try_fold(0.0_f32, |radius, mesh| {
             mesh_radius(mesh.vertices, center).map(|value| radius.max(value))
         })?

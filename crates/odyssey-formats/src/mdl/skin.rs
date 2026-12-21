@@ -89,11 +89,21 @@ impl PreparedSkin {
             rows.push((weights, slots));
         }
 
-        let inverse_skin = layout.world[1 + skin.mesh_index].inverse();
+        let skin_pose = layout.world[1 + skin.mesh_index];
+        if skin_pose.scale == 0. {
+            return Err(invalid("zero-scale skin has no inverse bind pose"));
+        }
+        let inverse_skin = skin_pose.inverse();
         let bind = order
             .iter()
             .map(|&id| {
-                let frame = inverse_skin.then(layout.world[id]).inverse();
+                let pose = inverse_skin.then(layout.world[id]);
+                if (pose.scale - 1.).abs() > f64::EPSILON {
+                    return Err(invalid(
+                        "skin inverse bind poses cannot store relative scale",
+                    ));
+                }
+                let frame = pose.inverse();
                 let [x, y, z, w] = frame.rotation;
                 let [tx, ty, tz] = frame.position;
                 Ok((
@@ -174,6 +184,7 @@ mod tests {
                 groups: &groups,
                 attachments: &[],
             },
+            &[],
         )
         .unwrap();
         let order = layout.preorder();
