@@ -5,6 +5,17 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+    inputs:
+      source_sha:
+        description: Full commit SHA to test
+        type: string
+        required: true
+      macos_runner:
+        description: Native macOS runner for the fallback checks
+        type: choice
+        required: true
+        default: macos-15-intel
+        options: [macos-15-intel, macos-15]
 
 # A second push to the same branch cancels the first; only the tip matters.
 concurrency:
@@ -22,9 +33,18 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os: ${{ fromJSON(inputs.macos_runner && format('["{0}"]', inputs.macos_runner) || '["ubuntu-latest", "windows-latest", "macos-latest"]') }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.source_sha || '' }}
+          persist-credentials: false
+      - name: Verify the requested source commit
+        if: github.event_name == 'workflow_dispatch'
+        shell: bash
+        env:
+          SOURCE_SHA: ${{ inputs.source_sha }}
+        run: test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo build --locked --workspace --all-targets
