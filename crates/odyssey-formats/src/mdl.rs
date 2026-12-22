@@ -35,8 +35,8 @@ pub use hierarchy::{TileGroup, TileHierarchy, TileMeshTransform, TileParent, Til
 pub use light::{StaticTileLight, TileFlare};
 pub use material::{
     replace_pc_model_material, set_pc_model_bounds, set_pc_model_mesh_header_appearances,
-    set_pc_model_mesh_statistics, set_pc_model_uv_animations, MaterialSlot, MeshHeaderAppearance,
-    MeshStatistics, MeshUvAnimation, ModelBounds,
+    set_pc_model_mesh_inverted_counters, set_pc_model_mesh_statistics, set_pc_model_uv_animations,
+    MaterialSlot, MeshHeaderAppearance, MeshStatistics, MeshUvAnimation, ModelBounds,
 };
 pub use saber::{LightsaberMesh, LIGHTSABER_VERTEX_COUNT};
 pub use skin::{SkinInfluence, SkinMesh};
