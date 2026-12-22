@@ -1220,8 +1220,11 @@ fn encode_tile_hierarchy<'a>(
             mesh_ptr,
             mesh_size,
             input,
-            (extension, materials_by_mesh[index]),
-            has_geometry_donor && matches!(extension, MeshExtension::None),
+            (
+                extension,
+                materials_by_mesh[index],
+                has_geometry_donor && matches!(extension, MeshExtension::None),
+            ),
         )?;
         for axis in 0..3 {
             min[axis] = min[axis].min(mesh_min[axis]);
@@ -1418,8 +1421,7 @@ fn encode_mesh_block(
     mesh_ptr: [u32; 2],
     mesh_size: usize,
     input: &StaticTileMesh<'_>,
-    (extension, materials): (MeshExtension<'_>, Option<&[u32]>),
-    has_geometry_donor: bool,
+    (extension, materials, has_geometry_donor): (MeshExtension<'_>, Option<&[u32]>, bool),
 ) -> Result<([f32; 3], [f32; 3])> {
     let (collision, uv1, render) = match extension {
         MeshExtension::Aabb(aabb, options) => (Some(aabb), options.uv1, options.render),
