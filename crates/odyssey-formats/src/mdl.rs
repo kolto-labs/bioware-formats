@@ -16,6 +16,7 @@ mod material;
 mod saber;
 mod skin;
 mod supermodel;
+mod wire;
 
 pub use animation::{
     decode_packed_orientation, Animation, AnimationEvent, AnimationTrack, EmitterCurve, Keyframe,
