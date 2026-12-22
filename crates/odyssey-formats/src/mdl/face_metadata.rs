@@ -46,7 +46,9 @@ impl ModelBytes {
                 let rebuilt = mesh(target, target_offset, mesh_header_size)?;
                 let donor = mesh(source, source_offset, mesh_header_size)?;
                 verify_faces(&rebuilt, &donor)?;
-                writes.push((rebuilt.face_offset, donor.faces));
+                if !donor.faces.is_empty() {
+                    writes.push((rebuilt.face_offset, donor.faces));
+                }
             }
         }
         writes.sort_unstable_by_key(|(offset, _)| *offset);
@@ -98,6 +100,13 @@ fn mesh(image: &[u8], node_offset: usize, header_size: usize) -> Result<MeshFace
             .and_then(|tail| tail.get(..size))
             .ok_or_else(|| invalid("mesh geometry is out of range"))
     };
+    if count == 0 && position_count == 0 {
+        return Ok(MeshFaces {
+            face_offset: 0,
+            faces: &[],
+            positions: &[],
+        });
+    }
     let faces = span(face_offset, count * FACE_SIZE)?;
     let positions = span(position_offset, position_count * 12)?;
     if face_offset < position_offset + positions.len()
@@ -239,6 +248,71 @@ mod tests {
             let mut changed_normal = degenerate;
             changed_normal[2].normal = [0., 0., 1.];
             assert!(build(&changed_normal).is_err());
+        }
+    }
+
+    #[test]
+    fn only_source_geometry_preserves_an_empty_render_mesh() {
+        let vertices = [[0., 0., 0.], [1., 0., 0.], [0., 1., 0.]].map(|position| Vertex {
+            position,
+            normal: [0., 0., 1.],
+            uv: [0.; 2],
+        });
+        for edition in [Edition::K1, Edition::K2] {
+            let mut donor =
+                encode_static_mesh(edition, "room", "stone", &vertices, &[[0, 1, 2]]).unwrap();
+            let model = pc_model_geometry(&donor.mdl).unwrap();
+            let node = geometry_paths(model, &mut HashMap::new())
+                .unwrap()
+                .into_values()
+                .find_map(|(offset, flags)| (flags == 0x21).then_some(offset))
+                .unwrap();
+            donor.mdx.clear();
+            word(&mut donor.mdl, 8, 0);
+            word(&mut donor.mdl, MDL_PREAMBLE + 176, 0);
+            let at = MDL_PREAMBLE + node + NODE_HEADER;
+            let mesh_size = edition.mesh_header_size();
+            let mesh = &mut donor.mdl[at..at + mesh_size];
+            mesh[8..20].fill(0);
+            mesh[252..308].fill(0);
+            mesh[mesh_size - 8..].fill(0);
+            word(mesh, 252, u32::MAX);
+            mesh[260..304].fill(0xff);
+
+            let build = |source| {
+                encode_animated_tile_hierarchy_with_source_geometry(
+                    edition,
+                    "room",
+                    &[StaticTileMesh {
+                        node_name: "mesh",
+                        texture: "stone",
+                        vertices: &[],
+                        triangles: &[],
+                        lightmap: None,
+                    }],
+                    None,
+                    &[],
+                    &[],
+                    TileHierarchy::default(),
+                    &[],
+                    &[],
+                    &[],
+                    &[],
+                    &[],
+                    TileMeshProperties::default(),
+                    &[],
+                    TileCollisionOptions::default(),
+                    source,
+                )
+            };
+            assert!(build(None).is_err());
+            assert!(build(Some(&donor)).unwrap().mdx.is_empty());
+            let mut malformed = ModelBytes {
+                mdl: donor.mdl.clone(),
+                mdx: Vec::new(),
+            };
+            word(&mut malformed.mdl, at + 256, 0x23);
+            assert!(build(Some(&malformed)).is_err());
         }
     }
 

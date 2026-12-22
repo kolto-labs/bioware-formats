@@ -96,10 +96,12 @@ fn vertex_block(
         .ok_or_else(|| invalid("truncated mesh header"))?;
     let stride = read_word(mesh, 252)?;
     let bitmap = read_word(mesh, 256)?;
-    if stride == 0 && bitmap == 0 {
+    let count = usize::from(u16::from_le_bytes([mesh[304], mesh[305]]));
+    if bitmap == 0
+        && (stride == 0 || (stride == u32::MAX as usize && count == 0 && read_word(mesh, 12)? == 0))
+    {
         return Ok(None);
     }
-    let count = usize::from(u16::from_le_bytes([mesh[304], mesh[305]]));
     if stride == 0 || bitmap == 0 || count == 0 {
         return Err(invalid("incomplete mesh vertex layout"));
     }
