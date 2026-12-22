@@ -511,6 +511,7 @@ pub fn encode_static_tile_hierarchy(
         TileMeshProperties::default(),
         &[],
         TileCollisionOptions::default(),
+        false,
     )
     .map(|(model, _, _)| model)
 }
@@ -818,6 +819,51 @@ pub fn encode_animated_tile_hierarchy_with_collision_options(
     appearance: &[TileMeshAppearance],
     collision_options: TileCollisionOptions,
 ) -> Result<ModelBytes> {
+    encode_animated_tile_hierarchy_with_source_geometry(
+        edition,
+        name,
+        meshes,
+        collision,
+        lights,
+        emitters,
+        hierarchy,
+        animations,
+        dangly,
+        skins,
+        lightsabers,
+        references,
+        properties,
+        appearance,
+        collision_options,
+        None,
+    )
+}
+
+/// Encode a tile with optional verification against unchanged native geometry.
+///
+/// When a source pair is supplied, ordinary render meshes may retain zero-area
+/// faces and their unused zero normals. The source must match all vertex rows
+/// and ordered face indices. The result uses its face metadata and MDX layout.
+/// Without a source pair, ordinary authoring validation applies.
+#[allow(clippy::too_many_arguments)]
+pub fn encode_animated_tile_hierarchy_with_source_geometry(
+    edition: Edition,
+    name: &str,
+    meshes: &[StaticTileMesh<'_>],
+    collision: Option<&AabbTileMesh<'_>>,
+    lights: &[StaticTileLight<'_>],
+    emitters: &[StaticTileEmitter<'_>],
+    hierarchy: TileHierarchy<'_>,
+    animations: &[TileHierarchyAnimation<'_>],
+    dangly: &[DanglyMesh<'_>],
+    skins: &[SkinMesh<'_>],
+    lightsabers: &[LightsaberMesh<'_>],
+    references: &[TileReference<'_>],
+    properties: TileMeshProperties<'_>,
+    appearance: &[TileMeshAppearance],
+    collision_options: TileCollisionOptions,
+    source: Option<&ModelBytes>,
+) -> Result<ModelBytes> {
     let (mut model, mut names, layout) = encode_tile_hierarchy(
         edition,
         name,
@@ -833,6 +879,7 @@ pub fn encode_animated_tile_hierarchy_with_collision_options(
         properties,
         appearance,
         collision_options,
+        source.is_some(),
     )?;
     if !lightsabers.is_empty() {
         model.mdl[MDL_PREAMBLE + 80] = ModelClassification::Lightsaber as u8;
@@ -853,6 +900,13 @@ pub fn encode_animated_tile_hierarchy_with_collision_options(
         emitter_start..emitter_start + emitters.len(),
         animations,
     )?;
+    if let Some(source) = source {
+        model = model.with_source_mdx_layout(source)?;
+        if model.mdx != source.mdx {
+            return Err(invalid("source geometry requires unchanged vertex rows"));
+        }
+        model = model.with_source_face_metadata(&source.mdl)?;
+    }
     Ok(model)
 }
 
@@ -872,6 +926,7 @@ fn encode_tile_hierarchy<'a>(
     properties: TileMeshProperties<'_>,
     appearance: &[TileMeshAppearance],
     collision_options: TileCollisionOptions,
+    has_geometry_donor: bool,
 ) -> Result<(ModelBytes, Vec<&'a str>, hierarchy::Layout)> {
     if collision.is_none() && (collision_options.uv1 || collision_options.render) {
         return Err(invalid("collision mesh options require an AABB mesh"));
@@ -1166,6 +1221,7 @@ fn encode_tile_hierarchy<'a>(
             mesh_size,
             input,
             (extension, materials_by_mesh[index]),
+            has_geometry_donor && matches!(extension, MeshExtension::None),
         )?;
         for axis in 0..3 {
             min[axis] = min[axis].min(mesh_min[axis]);
@@ -1363,6 +1419,7 @@ fn encode_mesh_block(
     mesh_size: usize,
     input: &StaticTileMesh<'_>,
     (extension, materials): (MeshExtension<'_>, Option<&[u32]>),
+    has_geometry_donor: bool,
 ) -> Result<([f32; 3], [f32; 3])> {
     let (collision, uv1, render) = match extension {
         MeshExtension::Aabb(aabb, options) => (Some(aabb), options.uv1, options.render),
@@ -1394,7 +1451,8 @@ fn encode_mesh_block(
             .chain(&v.normal)
             .chain(v.uv.iter().filter(|_| uv1))
             .all(|x| x.is_finite())
-            || (distance(v.normal.map(f64::from), [0.; 3]) - 1.).abs() > 0.001
+            || ((distance(v.normal.map(f64::from), [0.; 3]) - 1.).abs() > 0.001
+                && !(has_geometry_donor && v.normal == [0.; 3]))
         {
             return Err(invalid("expected finite position and UV, and unit normal"));
         }
@@ -1516,10 +1574,22 @@ fn encode_mesh_block(
             ab[0] * ac[1] - ab[1] * ac[0],
         ];
         let length = distance(cross, [0.; 3]);
-        if length == 0. {
-            return Err(invalid("zero-area triangle"));
-        }
-        let normal = cross.map(|x| x / length);
+        let normal = if length == 0. && has_geometry_donor {
+            // The validated donor plane replaces this placeholder before return.
+            [1., 0., 0.]
+        } else {
+            if length == 0. {
+                return Err(invalid("zero-area triangle"));
+            }
+            if has_geometry_donor
+                && face
+                    .iter()
+                    .any(|&index| vertices[usize::from(index)].normal == [0.; 3])
+            {
+                return Err(invalid("zero normal referenced by nondegenerate triangle"));
+            }
+            cross.map(|x| x / length)
+        };
         area += length * 0.5;
         let record = faces + 32 * i;
         floats(out, record, &normal.map(|x| x as f32));

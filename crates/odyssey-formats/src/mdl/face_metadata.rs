@@ -148,7 +148,99 @@ fn verify_faces(target: &MeshFaces<'_>, source: &MeshFaces<'_>) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::mdl::{encode_static_mesh, word, Edition, Vertex};
+    use crate::mdl::{
+        encode_animated_tile_hierarchy_with_source_geometry, encode_static_mesh, floats, word,
+        Edition, StaticTileMesh, TileCollisionOptions, TileHierarchy, TileMeshProperties, Vertex,
+    };
+
+    #[test]
+    fn only_source_geometry_preserves_degenerate_render_faces() {
+        for edition in [Edition::K1, Edition::K2] {
+            let vertices = [[0., 0., 0.], [1., 0., 0.], [0., 1., 0.]].map(|position| Vertex {
+                position,
+                normal: [0., 0., 1.],
+                uv: [0.; 2],
+            });
+            let triangles = [[0, 1, 2]];
+            let mut donor =
+                encode_static_mesh(edition, "room", "stone", &vertices, &triangles).unwrap();
+            let geometry = pc_model_geometry(&donor.mdl).unwrap();
+            let node = geometry_paths(geometry, &mut HashMap::new())
+                .unwrap()
+                .into_values()
+                .find_map(|(offset, flags)| (flags & 0x20 != 0).then_some(offset))
+                .unwrap();
+            let header_size = edition.mesh_header_size();
+            let mesh_header = node + NODE_HEADER;
+            let positions =
+                MDL_PREAMBLE + read_word(geometry, mesh_header + header_size - 4).unwrap();
+            let face = MDL_PREAMBLE + read_word(geometry, mesh_header + 8).unwrap();
+            let mut degenerate = vertices;
+            degenerate[2].position = [2., 0., 0.];
+            degenerate
+                .iter_mut()
+                .for_each(|vertex| vertex.normal = [0.; 3]);
+            for (index, vertex) in degenerate.iter().enumerate() {
+                floats(&mut donor.mdl, positions + 12 * index, &vertex.position);
+                floats(&mut donor.mdx, 32 * index, &vertex.position);
+                floats(&mut donor.mdx, 32 * index + 12, &vertex.normal);
+            }
+            let stored_plane = [1., 0., 0., -0.];
+            floats(&mut donor.mdl, face, &stored_plane);
+
+            assert!(encode_static_mesh(edition, "room", "stone", &degenerate, &triangles).is_err());
+            let with_unit_normals = degenerate.map(|mut vertex| {
+                vertex.normal = [0., 0., 1.];
+                vertex
+            });
+            assert_eq!(
+                encode_static_mesh(edition, "room", "stone", &with_unit_normals, &triangles)
+                    .err()
+                    .unwrap()
+                    .to_string(),
+                "zero-area triangle"
+            );
+            let build = |vertices| {
+                encode_animated_tile_hierarchy_with_source_geometry(
+                    edition,
+                    "room",
+                    &[StaticTileMesh {
+                        node_name: "mesh",
+                        texture: "stone",
+                        vertices,
+                        triangles: &triangles,
+                        lightmap: None,
+                    }],
+                    None,
+                    &[],
+                    &[],
+                    TileHierarchy::default(),
+                    &[],
+                    &[],
+                    &[],
+                    &[],
+                    &[],
+                    TileMeshProperties::default(),
+                    &[],
+                    TileCollisionOptions::default(),
+                    Some(&donor),
+                )
+            };
+            let rebuilt = build(&degenerate).unwrap();
+            assert_eq!(
+                &rebuilt.mdl[face..face + PLANE_END],
+                &donor.mdl[face..face + PLANE_END]
+            );
+            assert_eq!(rebuilt.mdx, donor.mdx);
+
+            let mut moved = degenerate;
+            moved[2].position[0] = 3.;
+            assert!(build(&moved).is_err());
+            let mut changed_normal = degenerate;
+            changed_normal[2].normal = [0., 0., 1.];
+            assert!(build(&changed_normal).is_err());
+        }
+    }
 
     #[test]
     fn keeps_source_plane_and_neighbors_without_replacing_materials() {
