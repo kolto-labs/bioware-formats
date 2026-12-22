@@ -52,18 +52,28 @@ impl ModelBytes {
         match_controllers(target, rebuilt, |geometry, a, b| {
             let target_data = &target[a.data.clone()];
             let source_data = &rebuilt[b.data.clone()];
-            if geometry {
-                if a.pose != b.pose {
-                    return Err(invalid(
-                        "controller data editing requires unchanged static poses",
-                    ));
-                }
-                for row in target[a.rows].chunks_exact(CONTROLLER_SIZE) {
-                    check_static_pose_row(row, target_data, source_data)?;
-                }
+            if geometry && a.pose != b.pose {
+                return Err(invalid(
+                    "controller data editing requires unchanged static poses",
+                ));
             }
-            if target_data != source_data {
-                edits.push((a.data, source_data));
+            for row in target[a.rows].chunks_exact(CONTROLLER_SIZE) {
+                let static_pose = geometry && matches!(read_word(row, 0)?, 8 | 20 | 36);
+                for range in controller_data_spans(row)? {
+                    let before = target_data.get(range.clone());
+                    let after = source_data.get(range.clone());
+                    let (Some(before), Some(after)) = (before, after) else {
+                        return Err(invalid("invalid controller data span"));
+                    };
+                    if before != after {
+                        if static_pose {
+                            return Err(invalid(
+                                "controller data editing requires unchanged static poses",
+                            ));
+                        }
+                        edits.push((a.data.start + range.start..a.data.start + range.end, after));
+                    }
+                }
             }
             Ok(())
         })?;
@@ -74,33 +84,18 @@ impl ModelBytes {
     }
 }
 
-fn check_static_pose_row(row: &[u8], original: &[u8], rebuilt: &[u8]) -> Result<()> {
+fn controller_data_spans(row: &[u8]) -> Result<[Range<usize>; 2]> {
     let kind = read_word(row, 0)?;
-    if !matches!(kind, 8 | 20 | 36) {
-        return Ok(());
-    }
     let word = |at| usize::from(u16::from_le_bytes([row[at], row[at + 1]]));
     let rows = word(6);
     let columns = match row[12] {
         2 if kind == 20 => 1,
-        columns if columns & 0x10 != 0 => usize::from(columns & 0x0f) * 3,
-        columns => usize::from(columns),
+        columns if columns & 0x10 != 0 => (usize::from(columns & !0x10) * 3).max(1),
+        columns => usize::from(columns).max(1),
     };
     let start = word(10) * 4;
-    let values = start..start + rows * columns * 4;
     let time = word(8) * 4;
-    let times = time..time + rows * 4;
-    for range in [times, values] {
-        let before = original
-            .get(range.clone())
-            .ok_or_else(|| invalid("invalid static pose data range"))?;
-        if rebuilt.get(range) != Some(before) {
-            return Err(invalid(
-                "controller data editing requires unchanged static poses",
-            ));
-        }
-    }
-    Ok(())
+    Ok([time..time + rows * 4, start..start + rows * columns * 4])
 }
 
 fn match_controllers<'a>(
@@ -136,8 +131,7 @@ fn match_controllers<'a>(
                     "controller data and metadata require matching node paths and types",
                 ));
             }
-            if a.data.len() != b.data.len()
-                || a.rows.len() != b.rows.len()
+            if a.rows.len() != b.rows.len()
                 || target[a.rows.clone()]
                     .chunks_exact(CONTROLLER_SIZE)
                     .zip(source[b.rows.clone()].chunks_exact(CONTROLLER_SIZE))

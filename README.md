@@ -102,7 +102,7 @@ and require the separate `with_supermodel` path.
 
 Use `ModelBytes::apply_controller_data_from` when controller edits need the
 original native layout. Call it on the original pair and pass a rebuilt MDL
-with the edited controller data. It writes the data arrays at their existing
+with the edited controller data. It writes the referenced keys at their existing
 source offsets and checks the node hierarchy, controller shapes, and static
 poses before any write. It is intended for edits such as emitter parameters
 or animation keys that retain the original channel and keyframe counts.
