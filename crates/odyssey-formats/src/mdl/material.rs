@@ -1,12 +1,10 @@
 use std::collections::{HashMap, HashSet};
 use std::io::{Error, ErrorKind, Result};
 
+use super::wire::{walk_nodes, MODEL_HEADER, NODE_HEADER};
 use super::{invalid, pc_model_geometry, resref, MDL_PREAMBLE};
 
-const NODE_HEADER: usize = 80;
-const MODEL_HEADER: usize = 196;
 const SUPERMODEL_NAME: std::ops::Range<usize> = 136..168;
-const FLAG_HEADER: u16 = 0x0001;
 const FLAG_MESH: u16 = 0x0020;
 const MATERIAL_WIDTH: usize = 32;
 const UV_ANIMATION_OFFSET: usize = NODE_HEADER + 232;
@@ -285,43 +283,18 @@ fn visit_meshes(geometry: &[u8], mut visit: impl FnMut(usize, &[u8]) -> Result<(
     if local_limit == 0 || (!has_supermodel && local_limit != node_count) {
         return Err(invalid("invalid model node count"));
     }
-    let root = word_at(geometry, 40);
-    let mut pending = vec![(root, None)];
-    let mut visited = HashSet::from([root]);
-    while let Some((offset, parent)) = pending.pop() {
-        let bytes = geometry
-            .get(offset..)
-            .filter(|_| offset >= MODEL_HEADER)
-            .ok_or_else(|| invalid("invalid model node offset"))?;
-        let node = bytes
-            .get(..NODE_HEADER)
-            .ok_or_else(|| invalid("truncated model node"))?;
-        let flags = u16::from_le_bytes([node[0], node[1]]);
-        if flags & FLAG_HEADER == 0 || parent.is_some_and(|parent| word_at(node, 12) != parent) {
-            return Err(invalid("invalid model node header or parent"));
-        }
-        if flags & FLAG_MESH != 0 {
-            visit(offset, bytes)?;
-        }
-        let children = word_at(node, 48);
-        if children > local_limit || children != word_at(node, 52) {
-            return Err(invalid("invalid model child count"));
-        }
-        if children != 0 {
-            let table = geometry
-                .get(word_at(node, 44)..)
-                .and_then(|bytes| bytes.get(..children * 4))
-                .ok_or_else(|| invalid("invalid model child table"))?;
-            for entry in table.chunks_exact(4) {
-                let child = word_at(entry, 0);
-                if !visited.insert(child) || visited.len() > local_limit {
-                    return Err(invalid("model geometry is not a tree"));
-                }
-                pending.push((child, Some(offset)));
+    let visited = walk_nodes(
+        geometry,
+        word_at(geometry, 40),
+        local_limit,
+        |offset, _, bytes| {
+            if u16::from_le_bytes([bytes[0], bytes[1]]) & FLAG_MESH != 0 {
+                visit(offset, bytes)?;
             }
-        }
-    }
-    if !has_supermodel && visited.len() != node_count {
+            Ok(())
+        },
+    )?;
+    if !has_supermodel && visited != node_count {
         return Err(invalid("model node count does not match its geometry tree"));
     }
     Ok(())

@@ -1,10 +1,9 @@
 use std::collections::{HashMap, HashSet};
 use std::io::Result;
 
+use super::wire::{offsets, read_word, walk_nodes, MODEL_HEADER};
 use super::{invalid, pc_model_geometry, resref, short, word, ModelBytes, MDL_PREAMBLE};
 
-const MODEL_HEADER: usize = 196;
-const NODE_HEADER: usize = 80;
 const MAX_NODE_ID: usize = i16::MAX as usize;
 
 impl ModelBytes {
@@ -67,7 +66,7 @@ impl ModelBytes {
             .iter()
             .map(|node| (node.offset, bindings[&node.name_index]))
             .collect::<Vec<_>>();
-        for header in offsets(child, 88)? {
+        for header in offsets(child, 88, MAX_NODE_ID + 1)? {
             let animation = child
                 .get(header..)
                 .filter(|_| header >= MODEL_HEADER)
@@ -155,28 +154,15 @@ fn synchronize(
 }
 
 fn names(image: &[u8]) -> Result<Vec<&str>> {
-    offsets(image, 184)?
-        .into_iter()
+    offsets(image, 184, MAX_NODE_ID + 1)?
         .map(|offset| text_field(image, offset, image.len().saturating_sub(offset)))
         .collect()
 }
 
 fn nodes<'a>(image: &[u8], root: usize, names: &[&'a str]) -> Result<Vec<Node<'a>>> {
     let mut result = Vec::new();
-    let mut pending = vec![(root, None)];
-    let mut visited = HashSet::from([root]);
-    while let Some((offset, parent)) = pending.pop() {
-        let bytes = image
-            .get(offset..)
-            .filter(|_| offset >= MODEL_HEADER)
-            .and_then(|tail| tail.get(..NODE_HEADER))
-            .ok_or_else(|| invalid("invalid model node offset"))?;
-        let [flags, id, name_index] =
-            [0, 2, 4].map(|at| u16::from_le_bytes([bytes[at], bytes[at + 1]]));
-        if flags & 1 == 0 || parent.is_some_and(|offset| read_word(bytes, 12).ok() != Some(offset))
-        {
-            return Err(invalid("invalid model node header or parent"));
-        }
+    walk_nodes(image, root, MAX_NODE_ID + 1, |offset, parent, bytes| {
+        let [id, name_index] = [2, 4].map(|at| u16::from_le_bytes([bytes[at], bytes[at + 1]]));
         let name = *names
             .get(usize::from(name_index))
             .ok_or_else(|| invalid("invalid model node name index"))?;
@@ -187,42 +173,9 @@ fn nodes<'a>(image: &[u8], root: usize, names: &[&'a str]) -> Result<Vec<Node<'a
             name_index,
             id,
         });
-        for child in offsets(image, offset + 44)?.into_iter().rev() {
-            if visited.len() > MAX_NODE_ID || !visited.insert(child) {
-                return Err(invalid("model node graph is not a tree"));
-            }
-            pending.push((child, Some(offset)));
-        }
-    }
+        Ok(())
+    })?;
     Ok(result)
-}
-
-fn offsets(image: &[u8], header: usize) -> Result<Vec<usize>> {
-    let at = read_word(image, header)?;
-    let count = read_word(image, header + 4)?;
-    if count != read_word(image, header + 8)? || count > MAX_NODE_ID + 1 {
-        return Err(invalid("invalid model offset count"));
-    }
-    if count == 0 {
-        return Ok(Vec::new());
-    }
-    let bytes = image
-        .get(at..)
-        .and_then(|tail| tail.get(..count * 4))
-        .ok_or_else(|| invalid("truncated model offset table"))?;
-    bytes
-        .chunks_exact(4)
-        .map(|chunk| read_word(chunk, 0))
-        .collect()
-}
-
-fn read_word(image: &[u8], offset: usize) -> Result<usize> {
-    let bytes: [u8; 4] = image
-        .get(offset..)
-        .and_then(|tail| tail.get(..4))
-        .and_then(|word| word.try_into().ok())
-        .ok_or_else(|| invalid("truncated model header or offsets"))?;
-    Ok(u32::from_le_bytes(bytes) as usize)
 }
 
 fn text_field(image: &[u8], offset: usize, width: usize) -> Result<&str> {
