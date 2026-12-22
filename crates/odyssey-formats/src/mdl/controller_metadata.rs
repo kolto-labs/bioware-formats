@@ -16,52 +16,16 @@ impl ModelBytes {
     pub fn with_source_controller_metadata(mut self, source_mdl: &[u8]) -> Result<Self> {
         let target = pc_model_geometry(&self.mdl)?;
         let source = pc_model_geometry(source_mdl)?;
-        if target[..8] != source[..8] {
-            return Err(invalid("controller metadata requires the same PC edition"));
-        }
-        let target_trees = controller_trees(target)?;
-        let source_trees = controller_trees(source)?;
-        if target_trees.len() != source_trees.len() {
-            return Err(invalid(
-                "controller metadata requires matching animation clips",
-            ));
-        }
         let mut tables = Vec::new();
-        for (target_tree, source_tree) in target_trees.into_iter().zip(source_trees) {
-            if !target_tree.name.eq_ignore_ascii_case(source_tree.name)
-                || target_tree.nodes.len() != source_tree.nodes.len()
-            {
+        match_controllers(target, source, |_, a, b| {
+            if target[a.data] != source[b.data] {
                 return Err(invalid(
-                    "controller metadata requires matching model and clip trees",
+                    "controller metadata requires unchanged controller data and records",
                 ));
             }
-            for (a, b) in target_tree.nodes.into_iter().zip(source_tree.nodes) {
-                if a.parent != b.parent
-                    || a.flags != b.flags
-                    || !a.name.eq_ignore_ascii_case(b.name)
-                {
-                    return Err(invalid(
-                        "controller metadata requires matching node paths and types",
-                    ));
-                }
-                if target[a.data.clone()] != source[b.data.clone()]
-                    || a.rows.len() != b.rows.len()
-                    || target[a.rows.clone()]
-                        .chunks_exact(CONTROLLER_SIZE)
-                        .zip(source[b.rows.clone()].chunks_exact(CONTROLLER_SIZE))
-                        .any(|(target, source)| {
-                            target[..4] != source[..4] || target[6..13] != source[6..13]
-                        })
-                {
-                    return Err(invalid(
-                        "controller metadata requires unchanged controller data and records",
-                    ));
-                }
-                if !a.rows.is_empty() {
-                    tables.push((a.rows, b.rows));
-                }
-            }
-        }
+            tables.push((a.rows, b.rows));
+            Ok(())
+        })?;
         for (target, source_rows) in tables {
             let target = &mut self.mdl[MDL_PREAMBLE + target.start..MDL_PREAMBLE + target.end];
             for (target, source) in target
@@ -74,6 +38,115 @@ impl ModelBytes {
         }
         Ok(self)
     }
+
+    /// Apply controller data from an edited rebuild to this original MDL.
+    ///
+    /// The original keeps its offsets, controller metadata and MDX. Both
+    /// MDLs must have the same edition, ordered node and clip trees, and
+    /// controller record shapes. Static pose changes are rejected because
+    /// they also affect node transforms and may affect bounds or bind poses.
+    pub fn apply_controller_data_from(&mut self, rebuilt_mdl: &[u8]) -> Result<()> {
+        let target = pc_model_geometry(&self.mdl)?;
+        let rebuilt = pc_model_geometry(rebuilt_mdl)?;
+        let mut edits = Vec::new();
+        match_controllers(target, rebuilt, |geometry, a, b| {
+            let target_data = &target[a.data.clone()];
+            let source_data = &rebuilt[b.data.clone()];
+            if geometry && a.pose != b.pose {
+                return Err(invalid(
+                    "controller data editing requires unchanged static poses",
+                ));
+            }
+            for row in target[a.rows].chunks_exact(CONTROLLER_SIZE) {
+                let static_pose = geometry && matches!(read_word(row, 0)?, 8 | 20 | 36);
+                for range in controller_data_spans(row)? {
+                    let before = target_data.get(range.clone());
+                    let after = source_data.get(range.clone());
+                    let (Some(before), Some(after)) = (before, after) else {
+                        return Err(invalid("invalid controller data span"));
+                    };
+                    if before != after {
+                        if static_pose {
+                            return Err(invalid(
+                                "controller data editing requires unchanged static poses",
+                            ));
+                        }
+                        edits.push((a.data.start + range.start..a.data.start + range.end, after));
+                    }
+                }
+            }
+            Ok(())
+        })?;
+        for (target, bytes) in edits {
+            self.mdl[MDL_PREAMBLE + target.start..MDL_PREAMBLE + target.end].copy_from_slice(bytes);
+        }
+        Ok(())
+    }
+}
+
+fn controller_data_spans(row: &[u8]) -> Result<[Range<usize>; 2]> {
+    let kind = read_word(row, 0)?;
+    let word = |at| usize::from(u16::from_le_bytes([row[at], row[at + 1]]));
+    let rows = word(6);
+    let columns = match row[12] {
+        2 if kind == 20 => 1,
+        columns if columns & 0x10 != 0 => (usize::from(columns & !0x10) * 3).max(1),
+        columns => usize::from(columns).max(1),
+    };
+    let start = word(10) * 4;
+    let time = word(8) * 4;
+    Ok([time..time + rows * 4, start..start + rows * columns * 4])
+}
+
+fn match_controllers<'a>(
+    target: &'a [u8],
+    source: &'a [u8],
+    mut visit: impl FnMut(bool, ControllerNode<'a>, ControllerNode<'a>) -> Result<()>,
+) -> Result<()> {
+    if target[..8] != source[..8] {
+        return Err(invalid(
+            "controller data and metadata require the same PC edition",
+        ));
+    }
+    let target_trees = controller_trees(target)?;
+    let source_trees = controller_trees(source)?;
+    if target_trees.len() != source_trees.len() {
+        return Err(invalid(
+            "controller data and metadata require matching animation clips",
+        ));
+    }
+    for (index, (target_tree, source_tree)) in
+        target_trees.into_iter().zip(source_trees).enumerate()
+    {
+        if !target_tree.name.eq_ignore_ascii_case(source_tree.name)
+            || target_tree.nodes.len() != source_tree.nodes.len()
+        {
+            return Err(invalid(
+                "controller data and metadata require matching model and clip trees",
+            ));
+        }
+        for (a, b) in target_tree.nodes.into_iter().zip(source_tree.nodes) {
+            if a.parent != b.parent || a.flags != b.flags || !a.name.eq_ignore_ascii_case(b.name) {
+                return Err(invalid(
+                    "controller data and metadata require matching node paths and types",
+                ));
+            }
+            if a.rows.len() != b.rows.len()
+                || target[a.rows.clone()]
+                    .chunks_exact(CONTROLLER_SIZE)
+                    .zip(source[b.rows.clone()].chunks_exact(CONTROLLER_SIZE))
+                    .any(|(target, source)| {
+                        target[..4] != source[..4] || target[6..13] != source[6..13]
+                    })
+            {
+                return Err(invalid(
+                    "controller data and metadata require unchanged record shapes",
+                ));
+            }
+            visit(index == 0, a, b)?;
+        }
+    }
+    Ok(())
 }
 
 struct ControllerTree<'a> {
@@ -85,6 +158,7 @@ struct ControllerNode<'a> {
     name: &'a str,
     parent: Option<usize>,
     flags: u16,
+    pose: &'a [u8],
     rows: Range<usize>,
     data: Range<usize>,
 }
@@ -106,6 +180,7 @@ fn controller_trees(image: &[u8]) -> Result<Vec<ControllerTree<'_>>> {
                 name,
                 parent,
                 flags: u16::from_le_bytes([bytes[0], bytes[1]]),
+                pose: &image[offset + 16..offset + 44],
                 rows: controller_range(image, bytes, 56, CONTROLLER_SIZE)?,
                 data: controller_range(image, bytes, 68, 4)?,
             });
