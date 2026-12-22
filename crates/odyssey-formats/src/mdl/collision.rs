@@ -144,3 +144,84 @@ fn contains_rounded_leaf(node: &AabbEntry, point: [f32; 3]) -> bool {
         center as f32 == bound && (coordinate - edge) * direction as f32 <= 0.0
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mdl::{
+        encode_animated_tile_hierarchy_with_collision_options, encode_static_tile_with_aabb,
+        Edition, TileCollisionOptions, TileHierarchy, TileMeshProperties, MDL_PREAMBLE,
+    };
+
+    #[test]
+    fn collision_uvs_are_opt_in_in_both_editions() {
+        let positions = [[0., 0., 0.], [1., 0., 0.], [0., 1., 0.]];
+        let uvs = [[-0.0_f32, 0.25], [0.75, -0.5], [1.5, 1.]];
+        for edition in [Edition::K1, Edition::K2] {
+            let vertices = std::array::from_fn::<_, 3, _>(|index| Vertex {
+                position: positions[index],
+                normal: [0., 0., 1.],
+                uv: uvs[index],
+            });
+            let mesh = AabbTileMesh {
+                node_name: "collision",
+                vertices: &vertices,
+                triangles: &[[0, 1, 2]],
+                surfaces: &[4],
+                tree: &[AabbEntry {
+                    min: [0.; 3],
+                    max: [1., 1., 0.],
+                    kind: AabbKind::Face(0),
+                    plane: 0,
+                }],
+            };
+            let encode = |collision, options| {
+                encode_animated_tile_hierarchy_with_collision_options(
+                    edition,
+                    "sample",
+                    &[],
+                    Some(collision),
+                    &[],
+                    &[],
+                    TileHierarchy::default(),
+                    &[],
+                    &[],
+                    &[],
+                    &[],
+                    &[],
+                    TileMeshProperties::default(),
+                    &[],
+                    options,
+                )
+            };
+            let original = encode_static_tile_with_aabb(edition, "sample", &[], &mesh).unwrap();
+            let default = encode(&mesh, TileCollisionOptions::default()).unwrap();
+            assert_eq!(default.mdl, original.mdl);
+            assert_eq!(default.mdx, original.mdx);
+            assert_eq!(default.mdx.len(), 4 * 24);
+
+            let with_uv = encode(&mesh, TileCollisionOptions::with_uv1()).unwrap();
+            let word_at = |offset| {
+                u32::from_le_bytes(with_uv.mdl[offset..offset + 4].try_into().unwrap()) as usize
+            };
+            let root = MDL_PREAMBLE + word_at(MDL_PREAMBLE + 40);
+            let child_table = MDL_PREAMBLE + word_at(root + 44);
+            let header = MDL_PREAMBLE + word_at(child_table) + 80;
+            assert_eq!(word_at(header + 252), 32);
+            assert_eq!(word_at(header + 256), 0x23);
+            assert_eq!(word_at(header + 272), 24);
+            assert_eq!(with_uv.mdx.len(), 4 * 32);
+            for (row, uv) in with_uv.mdx.chunks_exact(32).zip(uvs) {
+                assert_eq!(&row[24..32], &uv.map(f32::to_le_bytes).concat());
+            }
+
+            let mut invalid_vertices = vertices;
+            invalid_vertices[0].uv[0] = f32::NAN;
+            let invalid = AabbTileMesh {
+                vertices: &invalid_vertices,
+                ..mesh
+            };
+            assert!(encode(&invalid, TileCollisionOptions::with_uv1()).is_err());
+        }
+    }
+}
