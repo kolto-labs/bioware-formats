@@ -94,6 +94,12 @@ controller shapes and data. The method retains those metadata bytes even when
 node IDs or physical offsets have changed. A normal rebuild writes canonical
 controller records. The original layout still requires a native in-place edit.
 
+For standalone PC models with matching node and animation trees, use
+`ModelBytes::with_source_node_numbering` to retain source node IDs. It writes
+names in ID order both in the offset table and in the string data so older
+readers can also resolve the original names. Supermodel IDs use inheritance
+and require the separate `with_supermodel` path.
+
 `odyssey_formats::pth::PathGraph` reads and writes ordered navigation points and
 directed edges for both KotOR editions. The writer creates contiguous connection
 ranges. Use the generic GFF API to retain fields outside the path graph.
