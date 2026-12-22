@@ -842,8 +842,8 @@ pub fn encode_animated_tile_hierarchy_with_collision_options(
 /// Encode a tile with optional verification against unchanged native geometry.
 ///
 /// When a source pair is supplied, ordinary render meshes may retain zero-area
-/// faces and their unused zero normals. The source must match all vertex rows
-/// and ordered face indices. The result uses its face metadata and MDX layout.
+/// faces and their unused zero normals, or an empty render mesh. The source
+/// must match all vertex rows and ordered face indices. The result uses its face metadata and MDX layout.
 /// Without a source pair, ordinary authoring validation applies.
 #[allow(clippy::too_many_arguments)]
 pub fn encode_animated_tile_hierarchy_with_source_geometry(
@@ -1040,7 +1040,12 @@ fn encode_tile_hierarchy<'a>(
             return Err(invalid("tile node names must be valid and distinct"));
         }
         let aabb = collision.filter(|_| index == render_count);
-        validate_mesh(mesh, aabb.is_some())?;
+        let allow_empty = has_geometry_donor
+            && matches!(extensions[index], MeshExtension::None)
+            && mesh.vertices.is_empty()
+            && mesh.triangles.is_empty()
+            && mesh.lightmap.is_none();
+        validate_mesh(mesh, aabb.is_some(), allow_empty)?;
         if let Some(aabb) = aabb {
             aabb.validate()?;
         }
@@ -1144,7 +1149,7 @@ fn encode_tile_hierarchy<'a>(
         } else {
             0
         };
-        if !matches!(extensions[index], MeshExtension::Lightsaber(_)) {
+        if !mesh.vertices.is_empty() && !matches!(extensions[index], MeshExtension::Lightsaber(_)) {
             mdx_size = mdx_size
                 .checked_add(
                     (mesh.vertices.len() + 1)
@@ -1300,7 +1305,7 @@ fn encode_tile_hierarchy<'a>(
             }
         }
     }
-    if mesh_count == 0 {
+    if meshes.clone().all(|mesh| mesh.vertices.is_empty()) {
         min = [0.; 3];
         max = [0.; 3];
     }
@@ -1360,6 +1365,9 @@ fn write_static_controllers<'a>(
 }
 
 fn mesh_block_size(header: usize, mesh: &StaticTileMesh<'_>) -> usize {
+    if mesh.vertices.is_empty() && mesh.triangles.is_empty() {
+        return 80 + header;
+    }
     80 + header + mesh.triangles.len() * 38 + mesh.vertices.len() * 12 + 12
 }
 
@@ -1382,7 +1390,7 @@ fn mesh_radius(vertices: &[Vertex], center: [f64; 3]) -> Result<f32> {
     )
 }
 
-fn validate_mesh(mesh: &StaticTileMesh<'_>, collision: bool) -> Result<()> {
+fn validate_mesh(mesh: &StaticTileMesh<'_>, collision: bool, allow_empty: bool) -> Result<()> {
     let StaticTileMesh {
         texture,
         vertices,
@@ -1393,7 +1401,9 @@ fn validate_mesh(mesh: &StaticTileMesh<'_>, collision: bool) -> Result<()> {
     if !collision && (!resref(texture) || texture.eq_ignore_ascii_case("null")) {
         return Err(invalid("expected a valid diffuse texture resref"));
     }
-    if !(3..=u16::MAX as usize).contains(&vertices.len()) || !(1..=32768).contains(&triangles.len())
+    if !allow_empty
+        && (!(3..=u16::MAX as usize).contains(&vertices.len())
+            || !(1..=32768).contains(&triangles.len()))
     {
         return Err(invalid("vertex or triangle count outside mesh limits"));
     }
@@ -1442,6 +1452,22 @@ fn encode_mesh_block(
         } else {
             0
         };
+    if vertices.is_empty() {
+        let header = &mut out[mesh..mesh + mesh_size];
+        word(header, 0, mesh_ptr[0]);
+        word(header, 4, mesh_ptr[1]);
+        floats(header, 60, &[1.; 6]);
+        header[88..88 + texture.len()].copy_from_slice(texture.as_bytes());
+        word(header, 212, u32::MAX);
+        word(header, 216, u32::MAX);
+        header[224] = 3;
+        word(header, 252, u32::MAX);
+        for offset in (260..304).step_by(4) {
+            word(header, offset, u32::MAX);
+        }
+        header[313] = u8::from(render);
+        return Ok(([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]));
+    }
     let mdx_start = mdx.len();
     let mut min = [f32::INFINITY; 3];
     let mut max = [f32::NEG_INFINITY; 3];
