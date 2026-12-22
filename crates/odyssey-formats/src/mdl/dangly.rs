@@ -1,4 +1,7 @@
-use super::{array, floats, saber::LightsaberMesh, skin::PreparedSkin, word, AabbTileMesh, Vertex};
+use super::{
+    array, floats, saber::LightsaberMesh, skin::PreparedSkin, word, AabbTileMesh,
+    TileCollisionOptions, Vertex,
+};
 
 /// Deformation data for one render mesh in `encode_animated_tile_hierarchy_with_dangly`.
 #[derive(Clone, Copy, Debug)]
@@ -14,7 +17,7 @@ pub struct DanglyMesh<'a> {
 #[derive(Clone, Copy)]
 pub(super) enum MeshExtension<'a> {
     None,
-    Aabb(&'a AabbTileMesh<'a>, bool),
+    Aabb(&'a AabbTileMesh<'a>, TileCollisionOptions),
     Dangly(DanglyMesh<'a>),
     Skin(&'a PreparedSkin),
     Lightsaber(LightsaberMesh<'a>),

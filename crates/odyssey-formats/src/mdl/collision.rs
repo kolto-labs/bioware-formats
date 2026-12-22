@@ -264,6 +264,24 @@ mod tests {
             let data = MDL_PREAMBLE + word_at(node + 68);
             assert_eq!(&posed.mdl[data + 4..data + 16], position_bits);
 
+            let rendered = encode(
+                &mesh,
+                TileCollisionOptions {
+                    uv1: true,
+                    render: true,
+                },
+            )
+            .unwrap();
+            assert_eq!(rendered.mdx, with_uv.mdx);
+            let changed: Vec<_> = with_uv
+                .mdl
+                .iter()
+                .zip(&rendered.mdl)
+                .enumerate()
+                .filter_map(|(offset, (old, new))| (old != new).then_some((offset, *old, *new)))
+                .collect();
+            assert_eq!(changed, [(header + 313, 0, 1)]);
+
             let mut invalid_vertices = vertices;
             invalid_vertices[0].uv[0] = f32::NAN;
             let invalid = AabbTileMesh {
