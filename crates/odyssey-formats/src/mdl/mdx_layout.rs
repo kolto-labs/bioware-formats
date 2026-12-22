@@ -4,7 +4,9 @@ use std::collections::HashMap;
 use std::io::Result;
 use std::ops::Range;
 
-use super::wire::{model_scopes, names, read_word, walk_nodes, NODE_HEADER};
+use super::wire::{
+    geometry_paths, model_scopes, names, read_word, walk_nodes, NodePath, NODE_HEADER,
+};
 use super::{invalid, pc_model_geometry, word, ModelBytes, K1_MODEL_LAYOUT, MDL_PREAMBLE};
 
 const TRIMESH: u16 = 0x20;
@@ -120,8 +122,6 @@ fn vertex_block(
     }))
 }
 
-type NodePath<'a> = (Option<usize>, &'a str);
-
 fn mesh_blocks<'a>(
     image: &'a [u8],
     mdx_len: usize,
@@ -139,28 +139,17 @@ fn mesh_blocks<'a>(
         })?;
     }
 
-    let mut offsets = HashMap::new();
-    let mut nodes = HashMap::new();
-    walk_nodes(image, scopes[0].1, names.len(), |offset, parent, bytes| {
-        let flags = u16::from_le_bytes([bytes[0], bytes[1]]);
-        let index = usize::from(u16::from_le_bytes([bytes[4], bytes[5]]));
-        let name = *names
-            .get(index)
-            .ok_or_else(|| invalid("invalid MDX node name index"))?;
-        let parent = parent.map(|parent| offsets[&parent]);
-        let next_id = paths.len();
-        let path = *paths.entry((parent, name)).or_insert(next_id);
-        offsets.insert(offset, path);
-        let block = if flags & TRIMESH != 0 {
-            vertex_block(bytes, offset, header_size, mdx_len)?
-        } else {
-            None
-        };
-        if nodes.insert(path, (flags, block)).is_some() {
-            return Err(invalid("duplicate MDX node path"));
-        }
-        Ok(())
-    })?;
+    let nodes = geometry_paths(image, paths)?
+        .into_iter()
+        .map(|(path, (offset, flags))| {
+            let block = if flags & TRIMESH != 0 {
+                vertex_block(&image[offset..], offset, header_size, mdx_len)?
+            } else {
+                None
+            };
+            Ok((path, (flags, block)))
+        })
+        .collect::<Result<HashMap<_, _>>>()?;
     let mut ranges: Vec<_> = nodes
         .values()
         .filter_map(|(_, block)| block.as_ref())

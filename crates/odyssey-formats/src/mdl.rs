@@ -11,6 +11,7 @@ mod collision;
 mod controller_metadata;
 mod dangly;
 mod emitter;
+mod face_metadata;
 mod hierarchy;
 mod light;
 mod material;
