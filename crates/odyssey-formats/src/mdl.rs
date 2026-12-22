@@ -14,6 +14,7 @@ mod emitter;
 mod hierarchy;
 mod light;
 mod material;
+mod mdx_layout;
 mod node_order;
 mod saber;
 mod skin;
