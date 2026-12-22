@@ -85,7 +85,9 @@ impl AabbTileMesh<'_> {
                             .vertices
                             .get(usize::from(vertex))
                             .ok_or_else(|| invalid("collision vertex index out of range"))?;
-                        if !contains(vertex.position) {
+                        if !contains(vertex.position)
+                            && !contains_rounded_leaf(node, vertex.position)
+                        {
                             return Err(invalid("collision face escapes its AABB leaf"));
                         }
                     }
@@ -123,4 +125,22 @@ impl AabbTileMesh<'_> {
             word(output, row + 36, node.plane as u32);
         }
     }
+}
+
+fn contains_rounded_leaf(node: &AabbEntry, point: [f32; 3]) -> bool {
+    (0..3).all(|axis| {
+        let coordinate = point[axis];
+        let (bound, direction) = if coordinate < node.min[axis] {
+            (node.min[axis], -1.0)
+        } else if coordinate > node.max[axis] {
+            (node.max[axis], 1.0)
+        } else {
+            return coordinate.is_finite();
+        };
+        // Original PC tiles can store leaf bounds rounded to four decimals.
+        // Round the half-step boundary to the same float precision as the vertex.
+        let center = (f64::from(bound) * 10_000.0).round() / 10_000.0;
+        let edge = (center + direction * 0.00005) as f32;
+        center as f32 == bound && (coordinate - edge) * direction as f32 <= 0.0
+    })
 }
