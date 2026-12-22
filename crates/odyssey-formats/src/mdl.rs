@@ -33,7 +33,8 @@ pub use hierarchy::{TileGroup, TileHierarchy, TileMeshTransform, TileParent, Til
 pub use light::{StaticTileLight, TileFlare};
 pub use material::{
     replace_pc_model_material, set_pc_model_bounds, set_pc_model_mesh_header_appearances,
-    set_pc_model_uv_animations, MaterialSlot, MeshHeaderAppearance, MeshUvAnimation, ModelBounds,
+    set_pc_model_mesh_statistics, set_pc_model_uv_animations, MaterialSlot, MeshHeaderAppearance,
+    MeshStatistics, MeshUvAnimation, ModelBounds,
 };
 pub use saber::{LightsaberMesh, LIGHTSABER_VERTEX_COUNT};
 pub use skin::{SkinInfluence, SkinMesh};
@@ -46,6 +47,15 @@ const MDL_PREAMBLE: usize = 12;
 pub enum Edition {
     K1,
     K2,
+}
+
+impl Edition {
+    fn mesh_header_size(self) -> usize {
+        match self {
+            Self::K1 => 332,
+            Self::K2 => 340,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -901,10 +911,11 @@ fn encode_tile_hierarchy<'a>(
         ));
     }
     let mut names = std::collections::HashSet::from([name.to_ascii_lowercase()]);
-    let (model_ptr, mesh_ptr, mesh_size) = match edition {
-        Edition::K1 => (K1_MODEL_LAYOUT, [4216656, 4216672], 332),
-        Edition::K2 => (K2_MODEL_LAYOUT, [4216880, 4216896], 340),
+    let (model_ptr, mesh_ptr) = match edition {
+        Edition::K1 => (K1_MODEL_LAYOUT, [4216656, 4216672]),
+        Edition::K2 => (K2_MODEL_LAYOUT, [4216880, 4216896]),
     };
+    let mesh_size = edition.mesh_header_size();
     for (index, mesh) in meshes.clone().enumerate() {
         if !resref(mesh.node_name) || !names.insert(mesh.node_name.to_ascii_lowercase()) {
             return Err(invalid("tile node names must be valid and distinct"));
