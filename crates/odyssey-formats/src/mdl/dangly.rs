@@ -14,7 +14,7 @@ pub struct DanglyMesh<'a> {
 #[derive(Clone, Copy)]
 pub(super) enum MeshExtension<'a> {
     None,
-    Aabb(&'a AabbTileMesh<'a>),
+    Aabb(&'a AabbTileMesh<'a>, bool),
     Dangly(DanglyMesh<'a>),
     Skin(&'a PreparedSkin),
     Lightsaber(LightsaberMesh<'a>),
@@ -24,7 +24,7 @@ impl MeshExtension<'_> {
     pub(super) fn flags(self) -> u16 {
         match self {
             Self::None => 0x21,
-            Self::Aabb(_) => 0x221,
+            Self::Aabb(..) => 0x221,
             Self::Dangly(_) => 0x121,
             Self::Skin(_) => 0x61,
             Self::Lightsaber(_) => 0x821,
@@ -34,7 +34,7 @@ impl MeshExtension<'_> {
     pub(super) fn size(self) -> usize {
         match self {
             Self::None => 0,
-            Self::Aabb(aabb) => aabb.section_size(),
+            Self::Aabb(aabb, _) => aabb.section_size(),
             Self::Dangly(mesh) => 28 + 16 * mesh.constraints.len(),
             Self::Skin(skin) => skin.size(),
             Self::Lightsaber(mesh) => mesh.size(),
@@ -50,7 +50,7 @@ impl MeshExtension<'_> {
     ) {
         match self {
             Self::None => {}
-            Self::Aabb(aabb) => aabb.write(out, start),
+            Self::Aabb(aabb, _) => aabb.write(out, start),
             Self::Skin(skin) => skin.write(out, start, mdx_stride),
             Self::Lightsaber(mesh) => mesh.write(out, start),
             Self::Dangly(mesh) => {

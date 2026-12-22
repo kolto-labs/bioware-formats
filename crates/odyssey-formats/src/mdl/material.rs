@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::io::{Error, ErrorKind, Result};
 
 use super::wire::{walk_nodes, MODEL_HEADER, NODE_HEADER};
-use super::{invalid, pc_model_geometry, resref, MDL_PREAMBLE};
+use super::{floats, invalid, pc_model_geometry, resref, Edition, K1_MODEL_LAYOUT, MDL_PREAMBLE};
 
 const SUPERMODEL_NAME: std::ops::Range<usize> = 136..168;
 const FLAG_MESH: u16 = 0x0020;
@@ -254,6 +254,67 @@ pub fn set_pc_model_bounds(
     Ok(())
 }
 
+/// Optional centroid and surface area stored in a PC Odyssey mesh header.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct MeshStatistics {
+    pub centroid: Option<[f32; 3]>,
+    pub surface_area: Option<f32>,
+}
+
+/// Set preserved statistics on named local meshes, including AABB meshes.
+/// Omitted fields retain their bytes. All targets are checked before writing.
+pub fn set_pc_model_mesh_statistics(
+    mdl: &mut [u8],
+    statistics: &[(&str, MeshStatistics)],
+) -> Result<()> {
+    if statistics.is_empty() {
+        return Ok(());
+    }
+    let geometry = pc_model_geometry(mdl)?;
+    let edition = if word_at(geometry, 0) == K1_MODEL_LAYOUT[0] as usize {
+        Edition::K1
+    } else {
+        Edition::K2
+    };
+    let centroid_offset = NODE_HEADER + 48;
+    let area_offset = NODE_HEADER + edition.mesh_header_size() - 16;
+    let mut targets = HashMap::with_capacity(statistics.len());
+    for &(name, values) in statistics {
+        if name.is_empty()
+            || name.contains('\0')
+            || !values
+                .centroid
+                .iter()
+                .flatten()
+                .all(|value| value.is_finite())
+            || values
+                .surface_area
+                .is_some_and(|area| !area.is_finite() || area < 0.)
+        {
+            return Err(invalid(
+                "expected a mesh name, finite centroid and nonnegative finite area",
+            ));
+        }
+        if targets.insert(name.to_ascii_lowercase(), values).is_some() {
+            return Err(invalid("duplicate mesh statistics target"));
+        }
+    }
+    for (offset, values) in named_mesh_fields(
+        geometry,
+        targets,
+        centroid_offset..area_offset + 4,
+        "statistics",
+    )? {
+        if let Some(centroid) = values.centroid {
+            floats(mdl, offset, &centroid);
+        }
+        if let Some(area) = values.surface_area {
+            floats(mdl, offset + area_offset - centroid_offset, &[area]);
+        }
+    }
+    Ok(())
+}
+
 fn named_mesh_fields<T: Copy>(
     geometry: &[u8],
     targets: HashMap<String, T>,
@@ -413,6 +474,71 @@ mod tests {
                 }
             }
             set_pc_model_bounds(&mut mdl, Some(model), &[("MESH", mesh)]).unwrap();
+            assert_eq!(mdl, expected);
+        }
+    }
+
+    #[test]
+    fn preserves_mesh_statistics_at_both_pc_header_offsets() {
+        let vertices = [[0., 0., 0.], [1., 0., 0.], [0., 1., 0.]].map(|position| Vertex {
+            position,
+            normal: [0., 0., 1.],
+            uv: [position[0], position[1]],
+        });
+        let statistics = MeshStatistics {
+            centroid: Some([-0., 1.25, -3.]),
+            surface_area: Some(2.5),
+        };
+        for (edition, area_offset) in [(Edition::K1, 316), (Edition::K2, 324)] {
+            let mut mdl = encode_static_mesh(edition, "room", "stone", &vertices, &[[0, 1, 2]])
+                .unwrap()
+                .mdl;
+            let mut expected = mdl.clone();
+            let geometry = &mdl[MDL_PREAMBLE..];
+            let root = word_at(geometry, 40);
+            let mesh = MDL_PREAMBLE + NODE_HEADER + word_at(geometry, word_at(geometry, root + 44));
+            assert!(set_pc_model_mesh_statistics(
+                &mut mdl,
+                &[("mesh", statistics), ("missing", statistics)]
+            )
+            .is_err());
+            assert!(set_pc_model_mesh_statistics(
+                &mut mdl,
+                &[(
+                    "mesh",
+                    MeshStatistics {
+                        surface_area: Some(-1.),
+                        ..statistics
+                    }
+                )]
+            )
+            .is_err());
+            assert_eq!(mdl, expected);
+            set_pc_model_mesh_statistics(
+                &mut mdl,
+                &[(
+                    "MESH",
+                    MeshStatistics {
+                        surface_area: None,
+                        ..statistics
+                    },
+                )],
+            )
+            .unwrap();
+            floats(&mut expected, mesh + 48, &[-0., 1.25, -3.]);
+            assert_eq!(mdl, expected);
+            set_pc_model_mesh_statistics(
+                &mut mdl,
+                &[(
+                    "mesh",
+                    MeshStatistics {
+                        centroid: None,
+                        ..statistics
+                    },
+                )],
+            )
+            .unwrap();
+            floats(&mut expected, mesh + area_offset, &[2.5]);
             assert_eq!(mdl, expected);
         }
     }
