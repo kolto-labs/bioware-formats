@@ -187,6 +187,53 @@ pub fn set_pc_model_uv_animations(
     Ok(())
 }
 
+/// Set the single inverted sequence counter of each named PC Odyssey mesh.
+pub fn set_pc_model_mesh_inverted_counters(mdl: &mut [u8], counters: &[(&str, u32)]) -> Result<()> {
+    if counters.is_empty() {
+        return Ok(());
+    }
+    const ARRAY: usize = NODE_HEADER + 200;
+    let mut targets = HashMap::with_capacity(counters.len());
+    for &(name, value) in counters {
+        if name.is_empty() || name.contains('\0') {
+            return Err(invalid("expected a mesh name for the inverted counter"));
+        }
+        if targets.insert(name.to_ascii_lowercase(), value).is_some() {
+            return Err(invalid("duplicate inverted counter target"));
+        }
+    }
+
+    let geometry = pc_model_geometry(mdl)?;
+    let mesh_header_size = if word_at(geometry, 0) == super::K1_MODEL_LAYOUT[0] as usize {
+        332
+    } else {
+        340
+    };
+    let writes = named_mesh_fields(geometry, targets, ARRAY..ARRAY + 12, "inverted counter")?;
+    let mut offsets = HashSet::new();
+    let counters = writes
+        .into_iter()
+        .map(|(at, value)| {
+            let offset = word_at(mdl, at);
+            if word_at(mdl, at + 4) != 1
+                || word_at(mdl, at + 8) != 1
+                || offset < at - MDL_PREAMBLE + mesh_header_size - 200
+                || offset
+                    .checked_add(4)
+                    .map_or(true, |end| end > geometry.len())
+                || !offsets.insert(offset)
+            {
+                return Err(invalid("invalid or shared single inverted mesh counter"));
+            }
+            Ok((MDL_PREAMBLE + offset, value))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    for (at, value) in counters {
+        mdl[at..at + 4].copy_from_slice(&value.to_le_bytes());
+    }
+    Ok(())
+}
+
 /// Bounds stored directly in a PC Odyssey model or mesh header.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ModelBounds {
