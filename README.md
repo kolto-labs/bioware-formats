@@ -87,6 +87,13 @@ Use `encode_animated_mesh` to add named clips and
 timed events to a single mesh. Clips can key
 position, XYZW rotation, and scale on the root and its mesh child.
 
+If you rebuild an existing PC model, `ModelBytes::with_source_controller_metadata`
+can copy the original controller records' metadata from its MDL. The source
+and rebuild need the same edition, ordered node trees and clips, and identical
+controller shapes and data. The method retains those metadata bytes even when
+node IDs or physical offsets have changed. A normal rebuild writes canonical
+controller records. The original layout still requires a native in-place edit.
+
 `odyssey_formats::pth::PathGraph` reads and writes ordered navigation points and
 directed edges for both KotOR editions. The writer creates contiguous connection
 ranges. Use the generic GFF API to retain fields outside the path graph.

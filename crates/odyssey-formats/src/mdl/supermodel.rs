@@ -1,10 +1,8 @@
 use std::collections::{HashMap, HashSet};
 use std::io::Result;
 
-use super::wire::{offsets, read_word, walk_nodes, MODEL_HEADER};
+use super::wire::{names, offsets, read_word, text_field, walk_nodes, MAX_NODE_ID, MODEL_HEADER};
 use super::{invalid, pc_model_geometry, resref, short, word, ModelBytes, MDL_PREAMBLE};
-
-const MAX_NODE_ID: usize = i16::MAX as usize;
 
 impl ModelBytes {
     /// Bind a newly encoded model to the supplied same-edition PC binary supermodel.
@@ -153,12 +151,6 @@ fn synchronize(
     Ok(bindings)
 }
 
-fn names(image: &[u8]) -> Result<Vec<&str>> {
-    offsets(image, 184, MAX_NODE_ID + 1)?
-        .map(|offset| text_field(image, offset, image.len().saturating_sub(offset)))
-        .collect()
-}
-
 fn nodes<'a>(image: &[u8], root: usize, names: &[&'a str]) -> Result<Vec<Node<'a>>> {
     let mut result = Vec::new();
     walk_nodes(image, root, MAX_NODE_ID + 1, |offset, parent, bytes| {
@@ -176,20 +168,6 @@ fn nodes<'a>(image: &[u8], root: usize, names: &[&'a str]) -> Result<Vec<Node<'a
         Ok(())
     })?;
     Ok(result)
-}
-
-fn text_field(image: &[u8], offset: usize, width: usize) -> Result<&str> {
-    image
-        .get(offset..)
-        .and_then(|tail| tail.get(..width))
-        .and_then(|field| {
-            field
-                .iter()
-                .position(|&byte| byte == 0)
-                .map(|end| &field[..end])
-        })
-        .and_then(|text| std::str::from_utf8(text).ok())
-        .ok_or_else(|| invalid("invalid model name"))
 }
 
 #[cfg(test)]

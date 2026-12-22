@@ -5,6 +5,7 @@ use super::invalid;
 
 pub(super) const MODEL_HEADER: usize = 196;
 pub(super) const NODE_HEADER: usize = 80;
+pub(super) const MAX_NODE_ID: usize = i16::MAX as usize;
 
 pub(super) fn walk_nodes(
     image: &[u8],
@@ -65,4 +66,24 @@ pub(super) fn read_word(image: &[u8], offset: usize) -> Result<usize> {
         .and_then(|word| word.try_into().ok())
         .ok_or_else(|| invalid("truncated model header or offsets"))?;
     Ok(u32::from_le_bytes(bytes) as usize)
+}
+
+pub(super) fn names(image: &[u8]) -> Result<Vec<&str>> {
+    offsets(image, 184, MAX_NODE_ID + 1)?
+        .map(|offset| text_field(image, offset, image.len().saturating_sub(offset)))
+        .collect()
+}
+
+pub(super) fn text_field(image: &[u8], offset: usize, width: usize) -> Result<&str> {
+    image
+        .get(offset..)
+        .and_then(|tail| tail.get(..width))
+        .and_then(|field| {
+            field
+                .iter()
+                .position(|&byte| byte == 0)
+                .map(|end| &field[..end])
+        })
+        .and_then(|text| std::str::from_utf8(text).ok())
+        .ok_or_else(|| invalid("invalid model name"))
 }

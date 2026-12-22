@@ -8,6 +8,7 @@ use std::io::{Error, ErrorKind, Result};
 
 mod animation;
 mod collision;
+mod controller_metadata;
 mod dangly;
 mod emitter;
 mod hierarchy;
