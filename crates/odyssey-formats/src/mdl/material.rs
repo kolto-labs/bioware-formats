@@ -123,7 +123,7 @@ fn word_at(bytes: &[u8], at: usize) -> usize {
     u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap()) as usize
 }
 
-/// Native UV animation fields on a PC Odyssey render mesh.
+/// Native UV animation fields on a PC Odyssey mesh.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct MeshUvAnimation {
     pub enabled: bool,
