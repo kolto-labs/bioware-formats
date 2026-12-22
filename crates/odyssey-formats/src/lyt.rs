@@ -65,27 +65,28 @@ impl LytFile {
         Self::read(data, false, None).map(|(lyt, _)| lyt)
     }
 
-    /// Read a layout through `donelayout`. The second value names the first
-    /// ignored non-comment line when a retail layout has additional text.
+    /// Accept a single empty `othercount` section used by some retail layouts.
+    /// The second value names the first non-comment line after `donelayout`.
     pub fn parse_compatible(data: &[u8]) -> Result<(Self, Option<usize>)> {
         Self::read(data, true, None)
     }
 
     fn read(
         data: &[u8],
-        allow_trailing_data: bool,
+        compatible: bool,
         mut positions: Option<&mut [Vec<PositionTokens>; 4]>,
     ) -> Result<(Self, Option<usize>)> {
         let mut rows = lines(data, "LYT")?;
         let mut layout = Self::default();
         let mut seen = [false; 4];
+        let mut seen_other = false;
         let mut began = false;
         let mut ended = false;
         let mut last = 0;
         while let Some((line, row)) = rows.next() {
             last = line;
             if ended {
-                if allow_trailing_data {
+                if compatible {
                     return Ok((layout, Some(line)));
                 }
                 return Err(invalid(line, "unexpected data after donelayout"));
@@ -108,6 +109,10 @@ impl LytFile {
                 }
                 "beginlayout" if !began && !seen.contains(&true) && tokens.len() == 1 => {
                     began = true;
+                    continue;
+                }
+                "othercount" if compatible && seen[0] && !seen_other && tokens[1..] == ["0"] => {
+                    seen_other = true;
                     continue;
                 }
                 "donelayout" if tokens.len() == 1 && (began || seen.contains(&true)) => {
@@ -226,6 +231,28 @@ impl LytFile {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compatibility_accepts_one_empty_other_section() {
+        let empty = b"beginlayout\nroomcount 1\nRoomA 2 3 4\nothercount 0\ndonelayout\n";
+        assert!(LytFile::parse(empty).is_err());
+        let (layout, trailing_line) = LytFile::parse_compatible(empty).unwrap();
+        assert_eq!(layout.rooms[0].model, "RoomA");
+        assert_eq!(layout.rooms[0].position, [2.0, 3.0, 4.0]);
+        assert_eq!(trailing_line, None);
+
+        for invalid in [
+            "roomcount 0\nothercount 1\n",
+            "roomcount 0\nothercount 0\nothercount 0\n",
+            "othercount 0\nroomcount 0\n",
+            "roomcount 0\nothercount 0 extra\n",
+        ] {
+            assert!(
+                LytFile::parse_compatible(invalid.as_bytes()).is_err(),
+                "{invalid}"
+            );
+        }
+    }
 
     #[test]
     fn compatibility_reports_trailing_data_after_a_complete_layout() {
