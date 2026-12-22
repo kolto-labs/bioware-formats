@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.0](https://github.com/kolto-labs/bioware-formats/compare/kotor-diff-v0.2.1...kotor-diff-v0.3.0) (2026-12-22)
+
+
+### Miscellaneous Chores
+
+* **kotor-diff:** Synchronize kotor versions
+
 ## [0.2.1](https://github.com/kolto-labs/kotor-formats/compare/kotor-diff-v0.2.0...kotor-diff-v0.2.1) (2026-12-16)
 
 ## [0.2.0](https://github.com/kolto-labs/kotor-formats/compare/kotor-diff-v0.1.0...kotor-diff-v0.2.0) (2026-12-16)

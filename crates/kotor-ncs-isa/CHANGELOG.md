@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.0](https://github.com/kolto-labs/bioware-formats/compare/kotor-ncs-isa-v0.2.0...kotor-ncs-isa-v0.3.0) (2026-12-22)
+
+
+### Miscellaneous Chores
+
+* **kotor-ncs-isa:** Synchronize kotor versions
+
 ## [0.2.0](https://github.com/kolto-labs/kotor-formats/compare/kotor-ncs-isa-v0.1.0...kotor-ncs-isa-v0.2.0) (2026-12-16)
 
 
