@@ -37,6 +37,7 @@ pub use material::{
     set_pc_model_mesh_statistics, set_pc_model_uv_animations, MaterialSlot, MeshHeaderAppearance,
     MeshStatistics, MeshUvAnimation, ModelBounds,
 };
+pub use material::{set_pc_model_mesh_sequence_counters, DEFAULT_MESH_SEQUENCE_COUNTER};
 pub use saber::{LightsaberMesh, LIGHTSABER_VERTEX_COUNT};
 pub use skin::{SkinInfluence, SkinMesh};
 
@@ -1444,7 +1445,7 @@ fn encode_mesh_block(
     header[88..88 + texture.len()].copy_from_slice(texture.as_bytes());
     array(header, 176, index_count, 1);
     array(header, 188, index_pointer, 1);
-    array(header, 200, index_count + 4, 1);
+    array(header, material::MESH_SEQUENCE_TABLE, index_count + 4, 1);
     word(header, 212, u32::MAX);
     word(header, 216, u32::MAX);
     header[224] = 3;
@@ -1489,7 +1490,7 @@ fn encode_mesh_block(
     word(out, index_count, (triangles.len() * 3) as u32);
     let mesh_sequence = match extension {
         MeshExtension::Lightsaber(blade) => blade.sequence_counters[0],
-        _ => 98, // counter used by the canonical tile writer
+        _ => DEFAULT_MESH_SEQUENCE_COUNTER,
     };
     word(out, index_count + 4, mesh_sequence);
     for (i, v) in vertices.iter().enumerate() {

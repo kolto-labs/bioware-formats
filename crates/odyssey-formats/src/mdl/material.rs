@@ -7,6 +7,9 @@ use super::{floats, invalid, pc_model_geometry, resref, Edition, K1_MODEL_LAYOUT
 const SUPERMODEL_NAME: std::ops::Range<usize> = 136..168;
 const FLAG_MESH: u16 = 0x0020;
 const MATERIAL_WIDTH: usize = 32;
+pub(super) const MESH_SEQUENCE_TABLE: usize = 200;
+/// Inverted sequence counter used by the canonical tile writer.
+pub const DEFAULT_MESH_SEQUENCE_COUNTER: u32 = 98;
 const UV_ANIMATION_OFFSET: usize = NODE_HEADER + 232;
 const UV_ANIMATION_SIZE: usize = 20;
 
@@ -315,6 +318,58 @@ pub fn set_pc_model_mesh_statistics(
     Ok(())
 }
 
+/// Replace the existing single inverted sequence counter on each named mesh.
+/// The ordinary `inv_count` field is separate from the Lightsaber arrays.
+pub fn set_pc_model_mesh_sequence_counters(mdl: &mut [u8], counters: &[(&str, u32)]) -> Result<()> {
+    if counters.is_empty() {
+        return Ok(());
+    }
+    let geometry = pc_model_geometry(mdl)?;
+    let mut targets = HashMap::with_capacity(counters.len());
+    for &(name, value) in counters {
+        if name.is_empty()
+            || name.contains('\0')
+            || targets.insert(name.to_ascii_lowercase(), value).is_some()
+        {
+            return Err(invalid("expected unique mesh sequence counter names"));
+        }
+    }
+    let header_offset = NODE_HEADER + MESH_SEQUENCE_TABLE;
+    let mut edits = Vec::with_capacity(counters.len());
+    let mut offsets = HashSet::new();
+    for (offset, value) in named_mesh_fields(
+        geometry,
+        targets,
+        header_offset..header_offset + 12,
+        "sequence counter",
+    )? {
+        let at = offset - MDL_PREAMBLE;
+        let flags = u16::from_le_bytes(
+            geometry[at - header_offset..at - header_offset + 2]
+                .try_into()
+                .unwrap(),
+        );
+        let pointer = word_at(geometry, at);
+        if flags & 0x800 != 0
+            || word_at(geometry, at + 4) != 1
+            || word_at(geometry, at + 8) != 1
+            || pointer < MODEL_HEADER
+            || geometry
+                .get(pointer..)
+                .and_then(|tail| tail.get(..4))
+                .is_none()
+            || !offsets.insert(pointer)
+        {
+            return Err(invalid("expected one independent mesh sequence counter"));
+        }
+        edits.push((MDL_PREAMBLE + pointer, value));
+    }
+    for (offset, value) in edits {
+        super::word(mdl, offset, value);
+    }
+    Ok(())
+}
+
 fn named_mesh_fields<T: Copy>(
     geometry: &[u8],
     targets: HashMap<String, T>,
@@ -426,6 +481,35 @@ fn visit_meshes(geometry: &[u8], mut visit: impl FnMut(usize, &[u8]) -> Result<(
 mod tests {
     use super::*;
     use crate::mdl::{encode_static_mesh, Edition, Vertex};
+
+    #[test]
+    fn edits_only_the_single_mesh_sequence_counter() {
+        let vertices = [[0., 0., 0.], [1., 0., 0.], [0., 1., 0.]].map(|position| Vertex {
+            position,
+            normal: [0., 0., 1.],
+            uv: [position[0], position[1]],
+        });
+        for edition in [Edition::K1, Edition::K2] {
+            let mut mdl = encode_static_mesh(edition, "room", "stone", &vertices, &[[0, 1, 2]])
+                .unwrap()
+                .mdl;
+            let mut expected = mdl.clone();
+            assert!(set_pc_model_mesh_sequence_counters(
+                &mut mdl,
+                &[("mesh", 61), ("missing", 62)]
+            )
+            .is_err());
+            assert_eq!(mdl, expected);
+            let geometry = &mdl[MDL_PREAMBLE..];
+            let root = word_at(geometry, 40);
+            let child = word_at(geometry, word_at(geometry, root + 44));
+            let offset = MDL_PREAMBLE + word_at(geometry, child + 80 + 200);
+            assert_eq!(word_at(&expected, offset), 98);
+            super::super::word(&mut expected, offset, 61);
+            set_pc_model_mesh_sequence_counters(&mut mdl, &[("MESH", 61)]).unwrap();
+            assert_eq!(mdl, expected);
+        }
+    }
 
     #[test]
     fn preserves_authored_bounds_independently_of_geometry() {
