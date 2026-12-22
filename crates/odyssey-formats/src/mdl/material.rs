@@ -10,6 +10,67 @@ const MATERIAL_WIDTH: usize = 32;
 const UV_ANIMATION_OFFSET: usize = NODE_HEADER + 232;
 const UV_ANIMATION_SIZE: usize = 20;
 
+/// Optional values stored in the PC Odyssey mesh header.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct MeshHeaderAppearance {
+    pub diffuse_rgb: Option<[f32; 3]>,
+    pub ambient_rgb: Option<[f32; 3]>,
+    pub transparency_hint: Option<u32>,
+}
+
+/// Set the appearance of named local mesh headers, including AABB meshes.
+/// Unspecified fields retain their bytes. All targets are checked before writing.
+pub fn set_pc_model_mesh_header_appearances(
+    mdl: &mut [u8],
+    appearances: &[(&str, MeshHeaderAppearance)],
+) -> Result<()> {
+    const OFFSET: usize = NODE_HEADER + 60;
+    const SIZE: usize = 28;
+    if appearances.is_empty() {
+        return Ok(());
+    }
+    let mut targets = HashMap::with_capacity(appearances.len());
+    for &(name, appearance) in appearances {
+        if name.is_empty()
+            || name.contains('\0')
+            || !appearance
+                .diffuse_rgb
+                .iter()
+                .chain(&appearance.ambient_rgb)
+                .flatten()
+                .all(|value| value.is_finite())
+        {
+            return Err(invalid("expected a mesh name and finite header colors"));
+        }
+        if targets
+            .insert(name.to_ascii_lowercase(), appearance)
+            .is_some()
+        {
+            return Err(invalid("duplicate mesh header appearance target"));
+        }
+    }
+    for (offset, appearance) in named_mesh_fields(
+        pc_model_geometry(mdl)?,
+        targets,
+        OFFSET..OFFSET + SIZE,
+        "header appearance",
+    )? {
+        let data = &mut mdl[offset..offset + SIZE];
+        for (start, rgb) in [(0, appearance.diffuse_rgb), (12, appearance.ambient_rgb)] {
+            if let Some([r, g, b]) = rgb {
+                // Odyssey stores both header colors in BGR order.
+                for (word, value) in data[start..start + 12].chunks_exact_mut(4).zip([b, g, r]) {
+                    word.copy_from_slice(&value.to_le_bytes());
+                }
+            }
+        }
+        if let Some(hint) = appearance.transparency_hint {
+            data[24..].copy_from_slice(&hint.to_le_bytes());
+        }
+    }
+    Ok(())
+}
+
 /// A material resource name attached to a PC Odyssey mesh.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MaterialSlot {

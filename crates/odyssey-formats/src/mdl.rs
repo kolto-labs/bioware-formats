@@ -32,8 +32,8 @@ pub use emitter::{emitter_animation_columns, StaticEmitterController, StaticTile
 pub use hierarchy::{TileGroup, TileHierarchy, TileMeshTransform, TileParent, TileReference};
 pub use light::{StaticTileLight, TileFlare};
 pub use material::{
-    replace_pc_model_material, set_pc_model_bounds, set_pc_model_uv_animations, MaterialSlot,
-    MeshUvAnimation, ModelBounds,
+    replace_pc_model_material, set_pc_model_bounds, set_pc_model_mesh_header_appearances,
+    set_pc_model_uv_animations, MaterialSlot, MeshHeaderAppearance, MeshUvAnimation, ModelBounds,
 };
 pub use saber::{LightsaberMesh, LIGHTSABER_VERTEX_COUNT};
 pub use skin::{SkinInfluence, SkinMesh};
