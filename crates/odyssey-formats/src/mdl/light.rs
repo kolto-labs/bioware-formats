@@ -1,7 +1,11 @@
 //! Static light nodes for PC Odyssey tile models.
 
+use std::collections::HashMap;
+
+use super::wire::{names, read_word, walk_nodes, MAX_NODE_ID};
 use super::{
-    array, floats, invalid, resref, static_controller_size, word, write_static_controllers, Result,
+    array, floats, invalid, pc_model_geometry, resref, static_controller_size, word,
+    write_static_controllers, ModelBytes, Result, MDL_PREAMBLE,
 };
 
 const LIGHT_HEADER_SIZE: usize = 92;
@@ -44,6 +48,60 @@ pub struct StaticTileLight<'a> {
     /// Original controller order, or empty to use the canonical order.
     /// A supplied order must list every present controller exactly once.
     pub controller_order: &'a [u32],
+}
+
+impl ModelBytes {
+    /// Set the node-header orientations of named lights in XYZW order.
+    /// Time-zero controllers, animation nodes and the MDX keep their bytes.
+    pub fn set_light_rest_orientations(&mut self, orientations: &[(&str, [f32; 4])]) -> Result<()> {
+        if orientations.is_empty() {
+            return Ok(());
+        }
+        let mut targets = HashMap::with_capacity(orientations.len());
+        for &(name, orientation) in orientations {
+            super::animation::validate_orientation(orientation)?;
+            if name.is_empty()
+                || name.contains('\0')
+                || targets
+                    .insert(name.to_ascii_lowercase(), (orientation, None))
+                    .is_some()
+            {
+                return Err(invalid("expected unique light node names"));
+            }
+        }
+
+        let geometry = pc_model_geometry(&self.mdl)?;
+        let names = names(geometry)?;
+        walk_nodes(
+            geometry,
+            read_word(geometry, 40)?,
+            MAX_NODE_ID + 1,
+            |offset, _, node| {
+                let index = u16::from_le_bytes([node[4], node[5]]) as usize;
+                let name = names
+                    .get(index)
+                    .ok_or_else(|| invalid("invalid model node name index"))?;
+                if let Some((_, location)) = targets.get_mut(&name.to_ascii_lowercase()) {
+                    if u16::from_le_bytes([node[0], node[1]]) != 0x0003 {
+                        return Err(invalid("rest orientation target must be a light"));
+                    }
+                    if location.replace(MDL_PREAMBLE + offset + 28).is_some() {
+                        return Err(invalid("ambiguous light rest orientation target"));
+                    }
+                }
+                Ok(())
+            },
+        )?;
+        if targets.values().any(|(_, offset)| offset.is_none()) {
+            return Err(invalid("light rest orientation target not found"));
+        }
+        for ([x, y, z, w], offset) in targets.into_values() {
+            if let Some(offset) = offset {
+                floats(&mut self.mdl, offset, &[w, x, y, z]);
+            }
+        }
+        Ok(())
+    }
 }
 
 impl StaticTileLight<'_> {
