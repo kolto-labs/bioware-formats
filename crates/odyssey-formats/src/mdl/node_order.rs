@@ -10,10 +10,11 @@ impl ModelBytes {
     /// Retain a standalone source MDL's geometry and animation node numbering.
     ///
     /// The source and rebuilt model need identical case-sensitive names, node
-    /// types, ordered hierarchies and clip names. The writer repacks the name
-    /// strings in index order for tools that read them sequentially. Geometry
-    /// and animation records stay at their rebuilt offsets. Linked supermodels
-    /// use inherited node IDs and are outside this operation.
+    /// types, and named paths in the geometry and clips. Child links follow
+    /// the source sibling order. The writer repacks the name
+    /// strings in index order for tools that read them sequentially. Node
+    /// records stay at their rebuilt offsets. Linked supermodels use inherited
+    /// node IDs and are outside this operation.
     pub fn with_source_node_numbering(mut self, source_mdl: &[u8]) -> Result<Self> {
         let target = pc_model_geometry(&self.mdl)?;
         let source = pc_model_geometry(source_mdl)?;
@@ -57,10 +58,11 @@ impl ModelBytes {
             name_end += name.len() + 1;
         }
         let mut rewrites = Vec::new();
+        let mut child_links = Vec::new();
         for (index, ((target_name, target_root), (source_name, source_root))) in
             target_scopes.into_iter().zip(source_scopes).enumerate()
         {
-            let target_nodes = numbered_nodes(target, target_root, &target_names)?;
+            let mut target_nodes = numbered_nodes(target, target_root, &target_names)?;
             let source_nodes = numbered_nodes(source, source_root, &source_names)?;
             if target_name != source_name
                 || target_nodes.len() != source_nodes.len()
@@ -68,8 +70,20 @@ impl ModelBytes {
             {
                 return Err(invalid("node order requires matching model and clip trees"));
             }
+            let order: HashMap<_, _> = source_nodes
+                .iter()
+                .enumerate()
+                .map(|(position, node)| (node.name, position))
+                .collect();
+            target_nodes
+                .sort_unstable_by_key(|node| order.get(node.name).copied().unwrap_or(usize::MAX));
+            let mut child_tables = HashMap::new();
             for (a, b) in target_nodes.into_iter().zip(source_nodes) {
-                if a.parent != b.parent || a.flags != b.flags || a.name != b.name {
+                if a.parent != b.parent
+                    || a.flags != b.flags
+                    || a.name != b.name
+                    || a.child_count != b.child_count
+                {
                     return Err(invalid("node order requires matching node paths and types"));
                 }
                 if a.offset < name_end {
@@ -78,6 +92,21 @@ impl ModelBytes {
                     ));
                 }
                 rewrites.push((a.offset, b.id));
+                if let Some(parent) = a.parent {
+                    let link: &mut usize = child_tables
+                        .get_mut(parent)
+                        .ok_or_else(|| invalid("model parent has no child table"))?;
+                    if read_word(target, *link)? != a.offset {
+                        child_links.push((*link, a.offset));
+                    }
+                    *link += 4;
+                }
+                if a.child_count != 0 {
+                    if a.child_table < name_end {
+                        return Err(invalid("overlapping model child and name tables"));
+                    }
+                    child_tables.insert(a.name, a.child_table);
+                }
             }
         }
         let mut strings = Vec::with_capacity(name_end - name_start);
@@ -99,16 +128,21 @@ impl ModelBytes {
             short(output, offset + 2, id);
             short(output, offset + 4, id);
         }
+        for (link, node) in child_links {
+            word(output, link, node as u32);
+        }
         Ok(self)
     }
 }
 
 struct NumberedNode<'a> {
     offset: usize,
-    parent: Option<usize>,
+    parent: Option<&'a str>,
     name: &'a str,
     flags: u16,
     id: u16,
+    child_table: usize,
+    child_count: usize,
 }
 
 fn numbered_nodes<'a>(
@@ -127,13 +161,15 @@ fn numbered_nodes<'a>(
             .filter(|_| id == name_index && ids.insert(id))
             .ok_or_else(|| invalid("node order requires unique local IDs and name indices"))?;
         let parent = parent.map(|parent| positions[&parent]);
-        positions.insert(offset, nodes.len());
+        positions.insert(offset, name);
         nodes.push(NumberedNode {
             offset,
             parent,
             name,
             flags,
             id,
+            child_table: read_word(bytes, 44)?,
+            child_count: read_word(bytes, 48)?,
         });
         Ok(())
     })?;

@@ -810,6 +810,14 @@ mod tests {
                 assert_eq!(read(child + 12), root - FILE_PREFIX);
                 assert_eq!(read(FILE_PREFIX + read(child + 56)), controller);
             }
+            let mut donor = pair.mdl.clone();
+            let static_root = FILE_PREFIX + read(52);
+            let static_children = FILE_PREFIX + read(static_root + 44);
+            donor[static_children..static_children + 12].rotate_left(4);
+            donor[children..children + 8].rotate_left(4);
+            let restored = pair.with_source_node_numbering(&donor).unwrap();
+            assert_eq!(restored.mdl, donor);
+            assert_eq!(restored.mdx, base.mdx);
         }
         for targets in [
             [targets[0], targets[0]],
