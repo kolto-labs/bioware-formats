@@ -663,7 +663,7 @@ pub fn encode_animated_tile_hierarchy_with_lightsabers(
     )
 }
 
-/// Optional render-mesh data. Empty slices use the default pose and face material 1.
+/// Optional mesh poses and render face materials. Empty slices use the default pose and face material 1.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct TileMeshProperties<'a> {
     pub transforms: &'a [TileMeshTransform],
@@ -677,7 +677,8 @@ pub struct TileFaceMaterials<'a> {
     pub materials: &'a [u32],
 }
 
-/// Optional time-zero alpha and self-illumination controllers for a render mesh.
+/// Optional time-zero alpha and self-illumination controllers for a tile mesh.
+/// The collision mesh index, when present, follows the render meshes.
 #[derive(Clone, Copy, Debug)]
 pub struct TileMeshAppearance {
     pub mesh_index: usize,
@@ -863,28 +864,26 @@ fn encode_tile_hierarchy<'a>(
     for &transform in properties.transforms {
         let slot = poses
             .get_mut(transform.mesh_index)
-            .filter(|_| transform.mesh_index < render_count)
-            .ok_or_else(|| invalid("transform index outside render meshes"))?;
+            .ok_or_else(|| invalid("transform index outside tile meshes"))?;
         if slot.replace(transform).is_some() {
-            return Err(invalid("duplicate render mesh transform"));
+            return Err(invalid("duplicate tile mesh transform"));
         }
     }
     let mut appearance_by_mesh = vec![None; poses.len()];
     for &entry in appearance {
         let slot = appearance_by_mesh
             .get_mut(entry.mesh_index)
-            .filter(|_| entry.mesh_index < render_count)
-            .ok_or_else(|| invalid("appearance index outside render meshes"))?;
+            .ok_or_else(|| invalid("appearance index outside tile meshes"))?;
         if !entry
             .alpha
             .iter()
             .chain(entry.self_illumination.iter().flatten())
             .all(|v| v.is_finite())
         {
-            return Err(invalid("static render appearance must be finite"));
+            return Err(invalid("static mesh appearance must be finite"));
         }
         if slot.replace(entry).is_some() {
-            return Err(invalid("duplicate static render appearance"));
+            return Err(invalid("duplicate static mesh appearance"));
         }
     }
     let mut materials_by_mesh = vec![None; poses.len()];
