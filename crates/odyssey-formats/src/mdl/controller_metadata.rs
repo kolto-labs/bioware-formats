@@ -3,11 +3,93 @@ use std::io::Result;
 use std::ops::Range;
 
 use super::wire::{model_scopes, names, read_word, walk_nodes, MAX_NODE_ID, MODEL_HEADER};
-use super::{invalid, pc_model_geometry, ModelBytes, MDL_PREAMBLE};
+use super::{floats, invalid, pc_model_geometry, ModelBytes, MDL_PREAMBLE};
 
 const CONTROLLER_SIZE: usize = 16;
 
 impl ModelBytes {
+    /// Replace existing time-zero orientation controller values on named render meshes.
+    /// Each mesh retains its independent node-header pose and companion MDX.
+    pub fn set_mesh_orientation_controllers(
+        &mut self,
+        orientations: &[(&str, [f32; 4])],
+    ) -> Result<()> {
+        if orientations.is_empty() {
+            return Ok(());
+        }
+        let mut targets = HashMap::with_capacity(orientations.len());
+        for &(name, orientation) in orientations {
+            super::animation::validate_orientation(orientation)?;
+            if name.is_empty()
+                || targets
+                    .insert(name.to_ascii_lowercase(), orientation)
+                    .is_some()
+            {
+                return Err(invalid("expected unique render mesh names"));
+            }
+        }
+        let geometry = pc_model_geometry(&self.mdl)?;
+        let trees = controller_trees(geometry)?;
+        let mut edits = Vec::with_capacity(targets.len());
+        for node in &trees[0].nodes {
+            let name = node.name.to_ascii_lowercase();
+            let Some(&orientation) = targets.get(&name) else {
+                continue;
+            };
+            if node.flags & 0x20 == 0 || node.flags & 0x200 != 0 {
+                return Err(invalid(
+                    "orientation controller target must be a render mesh",
+                ));
+            }
+            let data = &geometry[node.data.clone()];
+            let mut rows = geometry[node.rows.clone()].chunks_exact(CONTROLLER_SIZE);
+            let row = rows
+                .find(|row| row[..4] == 20_u32.to_le_bytes())
+                .ok_or_else(|| invalid("render mesh has no orientation controller"))?;
+            let [time, values] = controller_data_spans(row)?;
+            if row[6..8] != 1_u16.to_le_bytes()
+                || row[12] != 4
+                || !data.get(time.clone()).is_some_and(|time| {
+                    time == 0_f32.to_le_bytes() || time == (-0_f32).to_le_bytes()
+                })
+                || data.get(values.clone()).is_none()
+                || rows.any(|row| row[..4] == 20_u32.to_le_bytes())
+            {
+                return Err(invalid(
+                    "expected one floating-point orientation row at time zero",
+                ));
+            }
+            let overlaps = |span: Range<usize>| span.start < values.end && values.start < span.end;
+            if overlaps(time) {
+                return Err(invalid("orientation values overlap their key time"));
+            }
+            for other in geometry[node.rows.clone()].chunks_exact(CONTROLLER_SIZE) {
+                if !std::ptr::eq(other, row)
+                    && controller_data_spans(other)?.into_iter().any(overlaps)
+                {
+                    return Err(invalid("orientation values overlap another controller"));
+                }
+            }
+            edits.push((
+                name,
+                MDL_PREAMBLE + node.data.start + values.start,
+                orientation,
+            ));
+        }
+        for (name, _, _) in &edits {
+            if targets.remove(name).is_none() {
+                return Err(invalid("ambiguous render mesh orientation target"));
+            }
+        }
+        if !targets.is_empty() {
+            return Err(invalid("render mesh orientation target not found"));
+        }
+        for (_, offset, orientation) in edits {
+            floats(&mut self.mdl, offset, &orientation);
+        }
+        Ok(())
+    }
+
     /// Restore the native controller halfword and trailing bytes from a source MDL.
     ///
     /// Both models must use the same PC edition, names, ordered trees and clips,

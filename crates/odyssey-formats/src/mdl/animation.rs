@@ -46,7 +46,7 @@ pub fn decode_packed_orientation(word: u32) -> [f32; 4] {
     [x, y, z, w]
 }
 
-fn validate_orientation(rotation: [f32; 4]) -> Result<()> {
+pub(super) fn validate_orientation(rotation: [f32; 4]) -> Result<()> {
     let square_length = rotation.iter().map(|value| value * value).sum::<f32>();
     if !square_length.is_finite() || (square_length - 1.).abs() > 0.001 {
         return Err(invalid("orientation keys must be unit quaternions"));

@@ -607,7 +607,7 @@ mod appearance_tests {
                     appearance,
                 )
             };
-            let pair = encode(&[appearance]).unwrap();
+            let mut pair = encode(&[appearance]).unwrap();
             let original = encode(&[]).unwrap();
             assert_eq!(pair.mdx, original.mdx);
             let geometry = &pair.mdl[12..];
@@ -652,6 +652,24 @@ mod appearance_tests {
                 ..appearance
             }])
             .is_err());
+            let rotation = [-8.6888e-8_f32, -0., -0., 1.];
+            let row = controllers + 16;
+            let offset = 12 + data + 4 * usize::from(u16_at(geometry, row + 10));
+            let mut expected = pair.mdl.clone();
+            assert!(pair
+                .set_mesh_orientation_controllers(&[("panel", rotation), ("missing", rotation)])
+                .is_err());
+            assert_eq!(pair.mdl, expected);
+            for (field, value) in expected[offset..offset + 16]
+                .chunks_exact_mut(4)
+                .zip(rotation)
+            {
+                field.copy_from_slice(&value.to_le_bytes());
+            }
+            pair.set_mesh_orientation_controllers(&[("PANEL", rotation)])
+                .unwrap();
+            assert_eq!(pair.mdl, expected);
+            assert_eq!(pair.mdx, original.mdx);
         }
     }
 }
