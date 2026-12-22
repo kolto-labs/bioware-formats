@@ -508,6 +508,7 @@ pub fn encode_static_tile_hierarchy(
         &[],
         TileMeshProperties::default(),
         &[],
+        TileCollisionOptions::default(),
     )
     .map(|(model, _, _)| model)
 }
@@ -672,7 +673,7 @@ pub fn encode_animated_tile_hierarchy_with_lightsabers(
     )
 }
 
-/// Optional render-mesh data. Empty slices use the default pose and face material 1.
+/// Optional mesh poses and render face materials. Empty slices use the default pose and face material 1.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct TileMeshProperties<'a> {
     pub transforms: &'a [TileMeshTransform],
@@ -686,7 +687,8 @@ pub struct TileFaceMaterials<'a> {
     pub materials: &'a [u32],
 }
 
-/// Optional time-zero alpha and self-illumination controllers for a render mesh.
+/// Optional time-zero alpha and self-illumination controllers for a tile mesh.
+/// The collision mesh index, when present, follows the render meshes.
 #[derive(Clone, Copy, Debug)]
 pub struct TileMeshAppearance {
     pub mesh_index: usize,
@@ -757,6 +759,58 @@ pub fn encode_animated_tile_hierarchy_with_mesh_appearance(
     properties: TileMeshProperties<'_>,
     appearance: &[TileMeshAppearance],
 ) -> Result<ModelBytes> {
+    encode_animated_tile_hierarchy_with_collision_options(
+        edition,
+        name,
+        meshes,
+        collision,
+        lights,
+        emitters,
+        hierarchy,
+        animations,
+        dangly,
+        skins,
+        lightsabers,
+        references,
+        properties,
+        appearance,
+        TileCollisionOptions::default(),
+    )
+}
+
+/// Optional stored vertex channels for an AABB mesh.
+#[derive(Clone, Copy, Debug, Default)]
+#[non_exhaustive]
+pub struct TileCollisionOptions {
+    pub uv1: bool,
+}
+
+impl TileCollisionOptions {
+    /// Retain the first UV channel from every collision vertex.
+    pub const fn with_uv1() -> Self {
+        Self { uv1: true }
+    }
+}
+
+/// Encode a tile while retaining explicitly supplied collision UVs.
+#[allow(clippy::too_many_arguments)]
+pub fn encode_animated_tile_hierarchy_with_collision_options(
+    edition: Edition,
+    name: &str,
+    meshes: &[StaticTileMesh<'_>],
+    collision: Option<&AabbTileMesh<'_>>,
+    lights: &[StaticTileLight<'_>],
+    emitters: &[StaticTileEmitter<'_>],
+    hierarchy: TileHierarchy<'_>,
+    animations: &[TileHierarchyAnimation<'_>],
+    dangly: &[DanglyMesh<'_>],
+    skins: &[SkinMesh<'_>],
+    lightsabers: &[LightsaberMesh<'_>],
+    references: &[TileReference<'_>],
+    properties: TileMeshProperties<'_>,
+    appearance: &[TileMeshAppearance],
+    collision_options: TileCollisionOptions,
+) -> Result<ModelBytes> {
     let (mut model, mut names, layout) = encode_tile_hierarchy(
         edition,
         name,
@@ -771,6 +825,7 @@ pub fn encode_animated_tile_hierarchy_with_mesh_appearance(
         references,
         properties,
         appearance,
+        collision_options,
     )?;
     if !lightsabers.is_empty() {
         model.mdl[MDL_PREAMBLE + 80] = ModelClassification::Lightsaber as u8;
@@ -809,34 +864,36 @@ fn encode_tile_hierarchy<'a>(
     references: &[TileReference<'a>],
     properties: TileMeshProperties<'_>,
     appearance: &[TileMeshAppearance],
+    collision_options: TileCollisionOptions,
 ) -> Result<(ModelBytes, Vec<&'a str>, hierarchy::Layout)> {
+    if collision_options.uv1 && collision.is_none() {
+        return Err(invalid("collision UVs require an AABB mesh"));
+    }
     let render_count = meshes.len();
     let mut poses = vec![None; render_count + usize::from(collision.is_some())];
     for &transform in properties.transforms {
         let slot = poses
             .get_mut(transform.mesh_index)
-            .filter(|_| transform.mesh_index < render_count)
-            .ok_or_else(|| invalid("transform index outside render meshes"))?;
+            .ok_or_else(|| invalid("transform index outside tile meshes"))?;
         if slot.replace(transform).is_some() {
-            return Err(invalid("duplicate render mesh transform"));
+            return Err(invalid("duplicate tile mesh transform"));
         }
     }
     let mut appearance_by_mesh = vec![None; poses.len()];
     for &entry in appearance {
         let slot = appearance_by_mesh
             .get_mut(entry.mesh_index)
-            .filter(|_| entry.mesh_index < render_count)
-            .ok_or_else(|| invalid("appearance index outside render meshes"))?;
+            .ok_or_else(|| invalid("appearance index outside tile meshes"))?;
         if !entry
             .alpha
             .iter()
             .chain(entry.self_illumination.iter().flatten())
             .all(|v| v.is_finite())
         {
-            return Err(invalid("static render appearance must be finite"));
+            return Err(invalid("static mesh appearance must be finite"));
         }
         if slot.replace(entry).is_some() {
-            return Err(invalid("duplicate static render appearance"));
+            return Err(invalid("duplicate static mesh appearance"));
         }
     }
     let mut materials_by_mesh = vec![None; poses.len()];
@@ -892,7 +949,7 @@ fn encode_tile_hierarchy<'a>(
         *slot = MeshExtension::Lightsaber(lightsaber);
     }
     if let Some(aabb) = collision {
-        extensions.push(MeshExtension::Aabb(aabb));
+        extensions.push(MeshExtension::Aabb(aabb, collision_options.uv1));
     }
     let collision_mesh = collision.map(|mesh| StaticTileMesh {
         node_name: mesh.node_name,
@@ -1029,7 +1086,8 @@ fn encode_tile_hierarchy<'a>(
             mdx_size = mdx_size
                 .checked_add(
                     (mesh.vertices.len() + 1)
-                        * (mesh_stride(mesh.lightmap, aabb.is_some()) + skin_bytes),
+                        * (mesh_stride(mesh.lightmap, aabb.is_none() || collision_options.uv1)
+                            + skin_bytes),
                 )
                 .ok_or_else(|| invalid("MDX size exceeds format limits"))?;
         }
@@ -1239,8 +1297,8 @@ fn mesh_block_size(header: usize, mesh: &StaticTileMesh<'_>) -> usize {
     80 + header + mesh.triangles.len() * 38 + mesh.vertices.len() * 12 + 12
 }
 
-fn mesh_stride(lightmap: Option<Lightmap<'_>>, collision: bool) -> usize {
-    if collision {
+fn mesh_stride(lightmap: Option<Lightmap<'_>>, uv1: bool) -> usize {
+    if !uv1 {
         24
     } else if lightmap.is_some() {
         40
@@ -1299,9 +1357,9 @@ fn encode_mesh_block(
     input: &StaticTileMesh<'_>,
     (extension, materials): (MeshExtension<'_>, Option<&[u32]>),
 ) -> Result<([f32; 3], [f32; 3])> {
-    let collision = match extension {
-        MeshExtension::Aabb(aabb) => Some(aabb),
-        _ => None,
+    let (collision, uv1) = match extension {
+        MeshExtension::Aabb(aabb, uv1) => (Some(aabb), uv1),
+        _ => (None, true),
     };
     let StaticTileMesh {
         texture,
@@ -1311,7 +1369,7 @@ fn encode_mesh_block(
         ..
     } = *input;
     let lightsaber = matches!(extension, MeshExtension::Lightsaber(_));
-    let base_stride = mesh_stride(lightmap, collision.is_some());
+    let base_stride = mesh_stride(lightmap, uv1);
     let stride = base_stride
         + if matches!(extension, MeshExtension::Skin(_)) {
             skin::MDX_BYTES
@@ -1327,7 +1385,7 @@ fn encode_mesh_block(
             .position
             .iter()
             .chain(&v.normal)
-            .chain(v.uv.iter().filter(|_| collision.is_none()))
+            .chain(v.uv.iter().filter(|_| uv1))
             .all(|x| x.is_finite())
             || (distance(v.normal.map(f64::from), [0.; 3]) - 1.).abs() > 0.001
         {
@@ -1345,7 +1403,7 @@ fn encode_mesh_block(
             .position
             .iter()
             .chain(&v.normal)
-            .chain(v.uv.iter().filter(|_| collision.is_none()))
+            .chain(v.uv.iter().filter(|_| uv1))
         {
             mdx.extend(x.to_le_bytes());
         }
@@ -1407,7 +1465,7 @@ fn encode_mesh_block(
         header[308] = 1;
     }
     header[313] = u8::from(collision.is_none());
-    if collision.is_some() {
+    if !uv1 {
         word(header, 256, 0x21); // XYZ and normal only
         word(header, 272, u32::MAX);
         short(header, 306, 0);

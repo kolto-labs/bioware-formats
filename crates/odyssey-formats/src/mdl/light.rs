@@ -21,6 +21,9 @@ pub struct TileFlare<'a> {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct StaticTileLight<'a> {
     pub node_name: &'a str,
+    /// Position in the node header, separate from the time-zero controller.
+    pub rest_position: [f32; 3],
+    /// Position in the time-zero controller.
     pub position: [f32; 3],
     /// Explicit static orientation controller in XYZW order.
     pub orientation: Option<[f32; 4]>,
@@ -96,11 +99,14 @@ impl StaticTileLight<'_> {
             return Err(invalid("a tile light supports at most 64 flares"));
         }
         if !self.flare_radius.is_finite()
+            || !self.rest_position.into_iter().all(f32::is_finite)
             || self
                 .controllers()
                 .any(|(_, values)| values.iter().any(|v| !v.is_finite()))
         {
-            return Err(invalid("light radius and controller values must be finite"));
+            return Err(invalid(
+                "light rest position, radius and controller values must be finite",
+            ));
         }
         if self.flares.iter().any(|flare| {
             !resref(flare.texture)
@@ -132,6 +138,7 @@ impl StaticTileLight<'_> {
 
     pub(super) fn write(&self, out: &mut [u8], node: usize) {
         let header = node + NODE_HEADER_SIZE;
+        floats(out, node + 16, &self.rest_position);
         floats(out, header, &[self.flare_radius]);
         for (index, value) in [
             self.priority,

@@ -26,7 +26,8 @@ pub struct TileReference<'a> {
     pub orientation: [f32; 4],
 }
 
-/// Local pose of a render mesh. Vertices and mesh bounds stay in local space.
+/// Local pose of a tile mesh. Vertex positions and mesh bounds stay in local space.
+/// A collision mesh, when present, follows the render mesh entries.
 #[derive(Clone, Copy, Debug)]
 pub struct TileMeshTransform {
     pub mesh_index: usize,
@@ -135,7 +136,7 @@ impl Layout {
             let mut pose = Transform::new(transform.position, transform.orientation)?;
             pose.scale = f64::from(transform.scale.unwrap_or(1.));
             if !pose.scale.is_finite() {
-                return Err(invalid("render mesh scale must be finite"));
+                return Err(invalid("tile mesh scale must be finite"));
             }
             local[1 + transform.mesh_index] = pose;
         }
