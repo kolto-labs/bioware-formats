@@ -6,6 +6,7 @@ use super::{
 
 const LIGHT_HEADER_SIZE: usize = 92;
 const NODE_HEADER_SIZE: usize = 80;
+const DEFAULT_CONTROLLER_ORDER: [u32; 7] = [8, 20, 76, 88, 96, 100, 140];
 
 #[derive(Clone, Copy, Debug)]
 pub struct TileFlare<'a> {
@@ -21,6 +22,8 @@ pub struct TileFlare<'a> {
 pub struct StaticTileLight<'a> {
     pub node_name: &'a str,
     pub position: [f32; 3],
+    /// Explicit static orientation controller in XYZW order.
+    pub orientation: Option<[f32; 4]>,
     pub color: Option<[f32; 3]>,
     pub radius: Option<f32>,
     pub shadow_radius: Option<f32>,
@@ -35,23 +38,60 @@ pub struct StaticTileLight<'a> {
     pub flare: bool,
     pub fading_light: bool,
     pub flares: &'a [TileFlare<'a>],
+    /// Original controller order, or empty to use the canonical order.
+    /// A supplied order must list every present controller exactly once.
+    pub controller_order: &'a [u32],
 }
 
 impl StaticTileLight<'_> {
+    fn controller_values(&self, kind: u32) -> &[f32] {
+        match kind {
+            8 => &self.position,
+            20 => self
+                .orientation
+                .as_ref()
+                .map_or(&[], |value| value.as_slice()),
+            76 => self.color.as_ref().map_or(&[], |value| value.as_slice()),
+            88 => self.radius.as_slice(),
+            96 => self.shadow_radius.as_slice(),
+            100 => self.vertical_displacement.as_slice(),
+            140 => self.multiplier.as_slice(),
+            _ => &[],
+        }
+    }
+
     fn controllers(&self) -> impl Iterator<Item = (u32, &[f32])> {
-        [
-            (8, self.position.as_slice()),
-            (76, self.color.as_ref().map_or(&[][..], |v| v.as_slice())),
-            (88, self.radius.as_slice()),
-            (96, self.shadow_radius.as_slice()),
-            (100, self.vertical_displacement.as_slice()),
-            (140, self.multiplier.as_slice()),
-        ]
-        .into_iter()
-        .filter(|(_, values)| !values.is_empty())
+        let order = if self.controller_order.is_empty() {
+            &DEFAULT_CONTROLLER_ORDER
+        } else {
+            self.controller_order
+        };
+        order
+            .iter()
+            .map(|&kind| (kind, self.controller_values(kind)))
+            .filter(|(_, values)| !values.is_empty())
     }
 
     pub(super) fn validate(&self) -> Result<()> {
+        if !self.controller_order.is_empty()
+            && (self.controller_order.len()
+                != DEFAULT_CONTROLLER_ORDER
+                    .iter()
+                    .filter(|&&kind| !self.controller_values(kind).is_empty())
+                    .count()
+                || self
+                    .controller_order
+                    .iter()
+                    .enumerate()
+                    .any(|(index, &kind)| {
+                        self.controller_values(kind).is_empty()
+                            || self.controller_order[..index].contains(&kind)
+                    }))
+        {
+            return Err(invalid(
+                "light controller order must list every present controller once",
+            ));
+        }
         if self.flares.len() > 64 {
             return Err(invalid("a tile light supports at most 64 flares"));
         }
