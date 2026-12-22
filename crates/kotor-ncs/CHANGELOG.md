@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.0](https://github.com/kolto-labs/bioware-formats/compare/kotor-ncs-v0.2.0...kotor-ncs-v0.3.0) (2026-12-22)
+
+
+### Features
+
+* **ncs:** expose decompiler IR and index recursive call graphs ([#51](https://github.com/kolto-labs/bioware-formats/issues/51)) ([eab522b](https://github.com/kolto-labs/bioware-formats/commit/eab522b37ee1ea3fddae3b6b335ee908f92b0fab))
+
 ## [0.2.0](https://github.com/kolto-labs/kotor-formats/compare/kotor-ncs-v0.1.0...kotor-ncs-v0.2.0) (2026-12-16)
 
 
