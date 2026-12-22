@@ -150,11 +150,12 @@ mod tests {
     use super::*;
     use crate::mdl::{
         encode_animated_tile_hierarchy_with_collision_options, encode_static_tile_with_aabb,
-        Edition, TileCollisionOptions, TileHierarchy, TileMeshProperties, MDL_PREAMBLE,
+        Edition, TileCollisionOptions, TileHierarchy, TileMeshAppearance, TileMeshProperties,
+        TileMeshTransform, MDL_PREAMBLE,
     };
 
     #[test]
-    fn collision_uvs_are_opt_in_in_both_editions() {
+    fn collision_channels_and_pose_are_opt_in_in_both_editions() {
         let positions = [[0., 0., 0.], [1., 0., 0.], [0., 1., 0.]];
         let uvs = [[-0.0_f32, 0.25], [0.75, -0.5], [1.5, 1.]];
         for edition in [Edition::K1, Edition::K2] {
@@ -214,6 +215,54 @@ mod tests {
             for (row, uv) in with_uv.mdx.chunks_exact(32).zip(uvs) {
                 assert_eq!(&row[24..32], &uv.map(f32::to_le_bytes).concat());
             }
+
+            let transform = TileMeshTransform {
+                mesh_index: 0,
+                position: [1.5, -2.25, 0.125],
+                orientation: [0., 0., 0., 1.],
+                scale: Some(1.),
+            };
+            let appearance = TileMeshAppearance {
+                mesh_index: 0,
+                alpha: Some(0.5),
+                self_illumination: Some([0.125, 0.5, 0.875]),
+            };
+            let posed = encode_animated_tile_hierarchy_with_collision_options(
+                edition,
+                "sample",
+                &[],
+                Some(&mesh),
+                &[],
+                &[],
+                TileHierarchy::default(),
+                &[],
+                &[],
+                &[],
+                &[],
+                &[],
+                TileMeshProperties {
+                    transforms: &[transform],
+                    ..Default::default()
+                },
+                &[appearance],
+                TileCollisionOptions::with_uv1(),
+            )
+            .unwrap();
+            assert_eq!(posed.mdx, with_uv.mdx);
+            let node = header - 80;
+            let word_at = |offset| {
+                u32::from_le_bytes(posed.mdl[offset..offset + 4].try_into().unwrap()) as usize
+            };
+            let position_bits = transform.position.map(f32::to_le_bytes).concat();
+            assert_eq!(&posed.mdl[node + 16..node + 28], position_bits);
+            assert_eq!(word_at(node + 60), 5);
+            let records = MDL_PREAMBLE + word_at(node + 56);
+            assert_eq!(
+                [0, 1, 2, 3, 4].map(|i| word_at(records + i * 16)),
+                [8, 20, 132, 36, 100]
+            );
+            let data = MDL_PREAMBLE + word_at(node + 68);
+            assert_eq!(&posed.mdl[data + 4..data + 16], position_bits);
 
             let mut invalid_vertices = vertices;
             invalid_vertices[0].uv[0] = f32::NAN;
