@@ -11,9 +11,11 @@ mod collision;
 mod controller_metadata;
 mod dangly;
 mod emitter;
+mod face_metadata;
 mod hierarchy;
 mod light;
 mod material;
+mod mdx_layout;
 mod node_order;
 mod saber;
 mod skin;
@@ -33,8 +35,8 @@ pub use hierarchy::{TileGroup, TileHierarchy, TileMeshTransform, TileParent, Til
 pub use light::{StaticTileLight, TileFlare};
 pub use material::{
     replace_pc_model_material, set_pc_model_bounds, set_pc_model_mesh_header_appearances,
-    set_pc_model_mesh_statistics, set_pc_model_uv_animations, MaterialSlot, MeshHeaderAppearance,
-    MeshStatistics, MeshUvAnimation, ModelBounds,
+    set_pc_model_mesh_inverted_counters, set_pc_model_mesh_statistics, set_pc_model_uv_animations,
+    MaterialSlot, MeshHeaderAppearance, MeshStatistics, MeshUvAnimation, ModelBounds,
 };
 pub use saber::{LightsaberMesh, LIGHTSABER_VERTEX_COUNT};
 pub use skin::{SkinInfluence, SkinMesh};
@@ -778,21 +780,26 @@ pub fn encode_animated_tile_hierarchy_with_mesh_appearance(
     )
 }
 
-/// Optional stored vertex channels for an AABB mesh.
+/// Optional stored vertex and header data for an AABB mesh.
 #[derive(Clone, Copy, Debug, Default)]
 #[non_exhaustive]
 pub struct TileCollisionOptions {
     pub uv1: bool,
+    /// Native mesh render flag, clear for newly authored collision meshes.
+    pub render: bool,
 }
 
 impl TileCollisionOptions {
     /// Retain the first UV channel from every collision vertex.
     pub const fn with_uv1() -> Self {
-        Self { uv1: true }
+        Self {
+            uv1: true,
+            render: false,
+        }
     }
 }
 
-/// Encode a tile while retaining explicitly supplied collision UVs.
+/// Encode a tile while retaining explicitly supplied collision mesh data.
 #[allow(clippy::too_many_arguments)]
 pub fn encode_animated_tile_hierarchy_with_collision_options(
     edition: Edition,
@@ -866,8 +873,8 @@ fn encode_tile_hierarchy<'a>(
     appearance: &[TileMeshAppearance],
     collision_options: TileCollisionOptions,
 ) -> Result<(ModelBytes, Vec<&'a str>, hierarchy::Layout)> {
-    if collision_options.uv1 && collision.is_none() {
-        return Err(invalid("collision UVs require an AABB mesh"));
+    if collision.is_none() && (collision_options.uv1 || collision_options.render) {
+        return Err(invalid("collision mesh options require an AABB mesh"));
     }
     let render_count = meshes.len();
     let mut poses = vec![None; render_count + usize::from(collision.is_some())];
@@ -949,7 +956,7 @@ fn encode_tile_hierarchy<'a>(
         *slot = MeshExtension::Lightsaber(lightsaber);
     }
     if let Some(aabb) = collision {
-        extensions.push(MeshExtension::Aabb(aabb, collision_options.uv1));
+        extensions.push(MeshExtension::Aabb(aabb, collision_options));
     }
     let collision_mesh = collision.map(|mesh| StaticTileMesh {
         node_name: mesh.node_name,
@@ -1357,9 +1364,9 @@ fn encode_mesh_block(
     input: &StaticTileMesh<'_>,
     (extension, materials): (MeshExtension<'_>, Option<&[u32]>),
 ) -> Result<([f32; 3], [f32; 3])> {
-    let (collision, uv1) = match extension {
-        MeshExtension::Aabb(aabb, uv1) => (Some(aabb), uv1),
-        _ => (None, true),
+    let (collision, uv1, render) = match extension {
+        MeshExtension::Aabb(aabb, options) => (Some(aabb), options.uv1, options.render),
+        _ => (None, true, true),
     };
     let StaticTileMesh {
         texture,
@@ -1464,7 +1471,7 @@ fn encode_mesh_block(
         short(header, 306, 2);
         header[308] = 1;
     }
-    header[313] = u8::from(collision.is_none());
+    header[313] = u8::from(render);
     if !uv1 {
         word(header, 256, 0x21); // XYZ and normal only
         word(header, 272, u32::MAX);

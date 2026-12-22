@@ -6,6 +6,7 @@ use super::{floats, invalid, pc_model_geometry, resref, Edition, K1_MODEL_LAYOUT
 
 const SUPERMODEL_NAME: std::ops::Range<usize> = 136..168;
 const FLAG_MESH: u16 = 0x0020;
+const FLAG_LIGHTSABER: u16 = 0x0800;
 const MATERIAL_WIDTH: usize = 32;
 const UV_ANIMATION_OFFSET: usize = NODE_HEADER + 232;
 const UV_ANIMATION_SIZE: usize = 20;
@@ -123,7 +124,7 @@ fn word_at(bytes: &[u8], at: usize) -> usize {
     u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap()) as usize
 }
 
-/// Native UV animation fields on a PC Odyssey render mesh.
+/// Native UV animation fields on a PC Odyssey mesh.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct MeshUvAnimation {
     pub enabled: bool,
@@ -183,6 +184,57 @@ pub fn set_pc_model_uv_animations(
         for (field, value) in data[4..].chunks_exact_mut(4).zip(animation.coefficients()) {
             field.copy_from_slice(&value.to_le_bytes());
         }
+    }
+    Ok(())
+}
+
+/// Set the single inverted sequence counter of each named PC Odyssey mesh.
+/// Lightsabers use separate sequence arrays and cannot be updated with this setter.
+pub fn set_pc_model_mesh_inverted_counters(mdl: &mut [u8], counters: &[(&str, u32)]) -> Result<()> {
+    if counters.is_empty() {
+        return Ok(());
+    }
+    const ARRAY: usize = NODE_HEADER + 200;
+    let mut targets = HashMap::with_capacity(counters.len());
+    for &(name, value) in counters {
+        if name.is_empty() || name.contains('\0') {
+            return Err(invalid("expected a mesh name for the inverted counter"));
+        }
+        if targets.insert(name.to_ascii_lowercase(), value).is_some() {
+            return Err(invalid("duplicate inverted counter target"));
+        }
+    }
+
+    let geometry = pc_model_geometry(mdl)?;
+    let mesh_header_size = if word_at(geometry, 0) == super::K1_MODEL_LAYOUT[0] as usize {
+        332
+    } else {
+        340
+    };
+    let writes = named_mesh_fields(geometry, targets, ARRAY..ARRAY + 12, "inverted counter")?;
+    let mut offsets = HashSet::new();
+    let counters = writes
+        .into_iter()
+        .map(|(at, value)| {
+            let offset = word_at(mdl, at);
+            let node = at - ARRAY;
+            let flags = u16::from_le_bytes([mdl[node], mdl[node + 1]]);
+            if flags & FLAG_LIGHTSABER != 0
+                || word_at(mdl, at + 4) != 1
+                || word_at(mdl, at + 8) != 1
+                || offset < at - MDL_PREAMBLE + mesh_header_size - 200
+                || offset
+                    .checked_add(4)
+                    .map_or(true, |end| end > geometry.len())
+                || !offsets.insert(offset)
+            {
+                return Err(invalid("invalid or shared single inverted mesh counter"));
+            }
+            Ok((MDL_PREAMBLE + offset, value))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    for (at, value) in counters {
+        mdl[at..at + 4].copy_from_slice(&value.to_le_bytes());
     }
     Ok(())
 }
@@ -426,6 +478,43 @@ fn visit_meshes(geometry: &[u8], mut visit: impl FnMut(usize, &[u8]) -> Result<(
 mod tests {
     use super::*;
     use crate::mdl::{encode_static_mesh, Edition, Vertex};
+
+    #[test]
+    fn inverted_counter_changes_only_the_named_mesh_word() {
+        let vertices = [[0., 0., 0.], [1., 0., 0.], [0., 1., 0.]].map(|position| Vertex {
+            position,
+            normal: [0., 0., 1.],
+            uv: [position[0], position[1]],
+        });
+        for edition in [Edition::K1, Edition::K2] {
+            let mut mdl = encode_static_mesh(edition, "room", "stone", &vertices, &[[0, 1, 2]])
+                .unwrap()
+                .mdl;
+            let original = mdl.clone();
+            assert!(set_pc_model_mesh_inverted_counters(
+                &mut mdl,
+                &[("mesh", 61), ("missing", 62)],
+            )
+            .is_err());
+            assert_eq!(mdl, original);
+
+            let geometry = &original[MDL_PREAMBLE..];
+            let root = word_at(geometry, 40);
+            let child = word_at(geometry, word_at(geometry, root + 44));
+            let counter = MDL_PREAMBLE + word_at(geometry, child + NODE_HEADER + 200);
+            assert_eq!(word_at(&original, counter), 98);
+            let mut expected = original;
+            expected[counter..counter + 4].copy_from_slice(&61_u32.to_le_bytes());
+            set_pc_model_mesh_inverted_counters(&mut mdl, &[("MESH", 61)]).unwrap();
+            assert_eq!(mdl, expected);
+
+            let at = MDL_PREAMBLE + child;
+            mdl[at..at + 2].copy_from_slice(&(FLAG_MESH | FLAG_LIGHTSABER | 1).to_le_bytes());
+            let before = mdl.clone();
+            assert!(set_pc_model_mesh_inverted_counters(&mut mdl, &[("mesh", 62)]).is_err());
+            assert_eq!(mdl, before);
+        }
+    }
 
     #[test]
     fn preserves_authored_bounds_independently_of_geometry() {

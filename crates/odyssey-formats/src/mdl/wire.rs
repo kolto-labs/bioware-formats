@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::io::Result;
 
 use super::invalid;
@@ -101,4 +101,36 @@ pub(super) fn model_scopes(image: &[u8]) -> Result<Vec<(&str, usize)>> {
             Ok((text_field(scope, 8, 32)?, read_word(scope, 40)?))
         })
         .collect()
+}
+
+pub(super) type NodePath<'a> = (Option<usize>, &'a str);
+
+pub(super) fn geometry_paths<'a>(
+    image: &'a [u8],
+    paths: &mut HashMap<NodePath<'a>, usize>,
+) -> Result<HashMap<usize, (usize, u16)>> {
+    let names = names(image)?;
+    let mut offsets = HashMap::new();
+    let mut nodes = HashMap::new();
+    walk_nodes(
+        image,
+        read_word(image, 40)?,
+        names.len(),
+        |offset, parent, bytes| {
+            let flags = u16::from_le_bytes([bytes[0], bytes[1]]);
+            let index = usize::from(u16::from_le_bytes([bytes[4], bytes[5]]));
+            let name = *names
+                .get(index)
+                .ok_or_else(|| invalid("invalid geometry node name index"))?;
+            let parent = parent.map(|parent| offsets[&parent]);
+            let next_id = paths.len();
+            let path = *paths.entry((parent, name)).or_insert(next_id);
+            offsets.insert(offset, path);
+            if nodes.insert(path, (offset, flags)).is_some() {
+                return Err(invalid("duplicate geometry node path"));
+            }
+            Ok(())
+        },
+    )?;
+    Ok(nodes)
 }

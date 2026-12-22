@@ -94,8 +94,10 @@ controller shapes and data. The method retains those metadata bytes even when
 node IDs or physical offsets have changed. A normal rebuild writes canonical
 controller records. The original layout still requires a native in-place edit.
 
-For standalone PC models with matching node and animation trees, use
-`ModelBytes::with_source_node_numbering` to retain source node IDs. It writes
+For standalone PC models with matching named node paths and types, use
+`ModelBytes::with_source_node_numbering` to retain source node IDs and sibling
+order in the geometry and animation trees. Node records stay at their rebuilt
+offsets. It writes
 names in ID order both in the offset table and in the string data so older
 readers can also resolve the original names. Supermodel IDs use inheritance
 and require the separate `with_supermodel` path.
