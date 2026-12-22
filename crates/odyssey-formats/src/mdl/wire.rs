@@ -87,3 +87,18 @@ pub(super) fn text_field(image: &[u8], offset: usize, width: usize) -> Result<&s
         .and_then(|text| std::str::from_utf8(text).ok())
         .ok_or_else(|| invalid("invalid model name"))
 }
+
+/// The base geometry first, followed by the model's animation clips.
+pub(super) fn model_scopes(image: &[u8]) -> Result<Vec<(&str, usize)>> {
+    std::iter::once(0)
+        .chain(offsets(image, 88, MAX_NODE_ID + 1)?)
+        .enumerate()
+        .map(|(index, header)| {
+            let scope = image
+                .get(header..)
+                .filter(|_| index == 0 || header >= MODEL_HEADER)
+                .ok_or_else(|| invalid("invalid animation header offset"))?;
+            Ok((text_field(scope, 8, 32)?, read_word(scope, 40)?))
+        })
+        .collect()
+}

@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::io::Result;
 use std::ops::Range;
 
-use super::wire::{names, offsets, read_word, text_field, walk_nodes, MAX_NODE_ID, MODEL_HEADER};
+use super::wire::{model_scopes, names, read_word, walk_nodes, MAX_NODE_ID, MODEL_HEADER};
 use super::{invalid, pc_model_geometry, ModelBytes, MDL_PREAMBLE};
 
 const CONTROLLER_SIZE: usize = 16;
@@ -92,14 +92,7 @@ struct ControllerNode<'a> {
 fn controller_trees(image: &[u8]) -> Result<Vec<ControllerTree<'_>>> {
     let names = names(image)?;
     let mut trees = Vec::new();
-    let scopes = std::iter::once(0).chain(offsets(image, 88, MAX_NODE_ID + 1)?);
-    for (index, header) in scopes.enumerate() {
-        let scope = image
-            .get(header..)
-            .filter(|_| index == 0 || header >= MODEL_HEADER)
-            .ok_or_else(|| invalid("invalid animation header offset"))?;
-        let name = text_field(scope, 8, 32)?;
-        let root = read_word(scope, 40)?;
+    for (name, root) in model_scopes(image)? {
         let mut nodes = Vec::new();
         let mut positions = HashMap::new();
         walk_nodes(image, root, MAX_NODE_ID + 1, |offset, parent, bytes| {
