@@ -229,6 +229,8 @@ pub struct ErfFile {
     loaded: bool,
     dirty: bool,
     preserve_directory_order: bool,
+    source_build_stamp: Option<(u32, u32)>,
+    build_stamp_override: Option<(u32, u32)>,
 }
 
 impl Default for ErfFile {
@@ -244,6 +246,8 @@ impl Default for ErfFile {
             loaded: false,
             dirty: false,
             preserve_directory_order: false,
+            source_build_stamp: None,
+            build_stamp_override: None,
         }
     }
 }
@@ -290,6 +294,42 @@ impl ErfFile {
             preserve_directory_order: true,
             ..Self::create(path, kind)
         })
+    }
+
+    /// Reconstruct an ERF-family archive with an exact directory and build stamp.
+    ///
+    /// Serialization writes the supplied raw `(year, day)` words unchanged.
+    ///
+    /// # Errors
+    ///
+    /// Rejects RIM archives and names rejected by [Self::from_ordered_resources].
+    pub fn from_ordered_resources_with_build_stamp(
+        path: &str,
+        kind: ArchiveKind,
+        resources: Vec<Resource>,
+        stamp: (u32, u32),
+    ) -> Result<Self> {
+        if kind.is_rim() {
+            return Err(PatchError::erf(
+                6,
+                "RIM archives do not have a build stamp.",
+            ));
+        }
+        Ok(Self {
+            build_stamp_override: Some(stamp),
+            ..Self::from_ordered_resources(path, kind, resources)?
+        })
+    }
+
+    /// Raw `(year, day)` words read from an ERF-family archive or explicitly
+    /// supplied for ordered reconstruction. RIM archives have no build stamp.
+    ///
+    /// Ordinary writes use the current date, even when a source stamp is known.
+    pub fn build_stamp(&self) -> Option<(u32, u32)> {
+        if self.kind.is_rim() {
+            return None;
+        }
+        self.build_stamp_override.or(self.source_build_stamp)
     }
 
     /// True once an archive has been read or created.
@@ -453,6 +493,7 @@ impl ErfFile {
             }
         } else {
             let decoded = erf_v1::parse(bytes, path)?;
+            archive.source_build_stamp = Some((decoded.build_year, decoded.build_day));
             archive.loc_string_strref = decoded.loc_string_strref;
             archive.loc_strings = decoded.loc_strings;
             archive.resources = decoded
@@ -753,7 +794,7 @@ impl ErfFile {
             .collect();
         erf_v1::encode(
             *self.kind.tag(),
-            build_stamp(),
+            self.build_stamp_override.unwrap_or_else(build_stamp),
             self.loc_string_strref,
             &self.loc_strings,
             &entries,
@@ -1037,6 +1078,90 @@ mod tests {
             let archive = ErfFile::parse_preserving_names(&bytes, "original").unwrap();
             assert_eq!(archive.resource_data("copy", res_type).unwrap(), &[1]);
         }
+    }
+
+    #[test]
+    fn ordered_reconstruction_preserves_raw_build_stamp() {
+        let stamp = (0xf123_4567, 0xffff_ffff);
+        for kind in [
+            ArchiveKind::Erf,
+            ArchiveKind::Mod,
+            ArchiveKind::Hak,
+            ArchiveKind::Sav,
+        ] {
+            let mut resources = archive_with(kind).resources;
+            resources.reverse();
+            let mut original =
+                ErfFile::from_ordered_resources("original", kind, resources).unwrap();
+            original.loc_string_strref = 42;
+            original.loc_strings.push(LocString {
+                language_id: 0,
+                text: "Example".into(),
+            });
+            let mut bytes = original.to_bytes().unwrap();
+            put_u32(&mut bytes, 32, stamp.0);
+            put_u32(&mut bytes, 36, stamp.1);
+
+            let parsed = ErfFile::parse_preserving_names(&bytes, "original").unwrap();
+            assert_eq!(parsed.build_stamp(), Some(stamp));
+            let mut rebuilt = ErfFile::from_ordered_resources_with_build_stamp(
+                "rebuilt",
+                kind,
+                parsed.resources,
+                stamp,
+            )
+            .unwrap();
+            rebuilt.loc_string_strref = parsed.loc_string_strref;
+            rebuilt.loc_strings = parsed.loc_strings;
+
+            assert_eq!(rebuilt.build_stamp(), Some(stamp));
+            let rebuilt = rebuilt.to_bytes().unwrap();
+            assert_eq!(read_u32(&rebuilt, 32).unwrap(), stamp.0);
+            assert_eq!(read_u32(&rebuilt, 36).unwrap(), stamp.1);
+            assert_eq!(rebuilt, bytes);
+        }
+    }
+
+    #[test]
+    fn ordinary_writes_use_current_date_even_with_a_parsed_stamp() {
+        let stamp = (0xffff_ffff, 0xffff_ffff);
+        let mut bytes = archive_with(ArchiveKind::Mod).to_bytes().unwrap();
+        put_u32(&mut bytes, 32, stamp.0);
+        put_u32(&mut bytes, 36, stamp.1);
+        let mut parsed = ErfFile::parse(&bytes, "original").unwrap();
+        assert_eq!(parsed.build_stamp(), Some(stamp));
+        let mut unstamped =
+            ErfFile::from_ordered_resources("rebuilt", ArchiveKind::Mod, parsed.resources.clone())
+                .unwrap();
+        assert_eq!(unstamped.build_stamp(), None);
+
+        for archive in [&mut parsed, &mut unstamped] {
+            let before = build_stamp();
+            let written = archive.to_bytes().unwrap();
+            let after = build_stamp();
+            let stored = (
+                read_u32(&written, 32).unwrap(),
+                read_u32(&written, 36).unwrap(),
+            );
+            assert_ne!(stored, stamp);
+            assert!(stored == before || stored == after);
+        }
+    }
+
+    #[test]
+    fn rim_does_not_support_a_build_stamp() {
+        let mut original = archive_with(ArchiveKind::Rim);
+        assert_eq!(original.build_stamp(), None);
+        let bytes = original.to_bytes().unwrap();
+        let parsed = ErfFile::parse_preserving_names(&bytes, "original").unwrap();
+        assert_eq!(parsed.build_stamp(), None);
+        assert!(ErfFile::from_ordered_resources_with_build_stamp(
+            "rebuilt",
+            ArchiveKind::Rim,
+            parsed.resources,
+            (1, 2),
+        )
+        .is_err());
     }
 
     #[test]
