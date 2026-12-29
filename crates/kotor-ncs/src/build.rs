@@ -57,6 +57,8 @@ struct Builder<'a> {
     pending_deferred: Vec<Expr>,
     /// Forward `JMP` to this index inside a switch case is `break`.
     break_target: Option<usize>,
+    /// Forward `JMP` to this index (a `void` sub's closing `RETN`) is `return`.
+    return_target: Option<usize>,
     /// Stack slots this sub's parameters take. They sit under its locals and
     /// are not modelled on `stack`; the closing `MOVSP` pops them too.
     param_slots: usize,
@@ -81,6 +83,14 @@ pub fn build_sub(
     protos: &HashMap<SubId, SubInfo>,
     actions: &ActionTable,
 ) -> Result<(Block, VarTable, StructTable), BuildError> {
+    let return_target = (sub.ret == Ty::Void)
+        .then(|| {
+            sub.range
+                .end
+                .checked_sub(1)
+                .filter(|&i| ins.get(i).is_some_and(|inst| inst.op == "RETN"))
+        })
+        .flatten();
     let mut builder = Builder {
         ins,
         cfg,
@@ -94,6 +104,7 @@ pub fn build_sub(
         suppress_next_copy: false,
         pending_deferred: Vec::new(),
         break_target: None,
+        return_target,
         param_slots: sub.param_count,
     };
     let block = builder.build_range(sub.range.start, sub.range.end)?;
@@ -229,9 +240,14 @@ impl Builder<'_> {
                     continue;
                 }
                 "JMP" => {
-                    if let Some(target) = self.break_target {
-                        if jump_index(self.cfg, inst)? == target {
+                    if self.break_target.is_some() || self.return_target.is_some() {
+                        let target = jump_index(self.cfg, inst)?;
+                        if Some(target) == self.break_target {
                             block.stmts.push(Stmt::Break);
+                        } else if Some(target) == self.return_target
+                            && !matches!(block.stmts.last(), Some(Stmt::Return(Some(_))))
+                        {
+                            block.stmts.push(Stmt::Return(None));
                         }
                     }
                 }
@@ -670,13 +686,16 @@ impl Builder<'_> {
         let saved_pending = std::mem::take(&mut self.pending_deferred);
         let saved_suppress = self.suppress_next_copy;
         let saved_break = self.break_target;
+        let saved_return = self.return_target;
         self.suppress_next_copy = false;
         self.break_target = None;
+        self.return_target = None;
         let body = self.build_range(region.body.start, region.body.end);
         self.stack = saved_stack;
         self.pending_deferred = saved_pending;
         self.suppress_next_copy = saved_suppress;
         self.break_target = saved_break;
+        self.return_target = saved_return;
         let mut body = body?;
         if body.stmts.len() != 1 {
             return Err(self.unsupported(&self.ins[i]));
