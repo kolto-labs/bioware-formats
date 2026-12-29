@@ -228,6 +228,7 @@ pub struct ErfFile {
     path: String,
     loaded: bool,
     dirty: bool,
+    preserve_directory_order: bool,
 }
 
 impl Default for ErfFile {
@@ -242,6 +243,7 @@ impl Default for ErfFile {
             path: String::new(),
             loaded: false,
             dirty: false,
+            preserve_directory_order: false,
         }
     }
 }
@@ -260,6 +262,32 @@ impl ErfFile {
             loaded: true,
             ..Self::default()
         }
+    }
+
+    /// Reconstruct an archive from exact native directory entries.
+    ///
+    /// Serialization keeps the supplied sequence, including repeated names
+    /// and case variants of the same name and type. Lookups still return the
+    /// first matching member. Use [Self::create] for ordinary authoring with
+    /// canonical directory order.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if an entry's name fails exact ResRef validation.
+    pub fn from_ordered_resources(
+        path: &str,
+        kind: ArchiveKind,
+        resources: Vec<Resource>,
+    ) -> Result<Self> {
+        for resource in &resources {
+            validate_exact_resource_name(&resource.resref)?;
+        }
+        Ok(Self {
+            dirty: !resources.is_empty(),
+            resources,
+            preserve_directory_order: true,
+            ..Self::create(path, kind)
+        })
     }
 
     /// True once an archive has been read or created.
@@ -309,20 +337,7 @@ impl ErfFile {
                 "Unable to add resource to file, no ERF file is open!",
             ));
         }
-        let name = &resource.resref;
-        if name.is_empty()
-            || name.len() > 16
-            || name.starts_with(' ')
-            || name.ends_with([' ', '.'])
-            || !name
-                .bytes()
-                .all(|b| (b' '..=b'~').contains(&b) && !b"<>:\"/\\|?*".contains(&b))
-        {
-            return Err(PatchError::erf(
-                2,
-                format!("Invalid exact resource name: {name:?}"),
-            ));
-        }
+        validate_exact_resource_name(&resource.resref)?;
         self.store_resource(resource);
         self.dirty = true;
         Ok(())
@@ -676,10 +691,11 @@ impl ErfFile {
 
         self.absorb_pending()?;
 
-        // Directory order follows resource name, matching how the original
-        // rebuilt archives from a working folder.
         let mut ordered: Vec<&Resource> = self.resources.iter().collect();
-        ordered.sort_by_key(|r| r.file_name().to_lowercase());
+        if !self.preserve_directory_order {
+            // Match how the original rebuilt archives from a working folder.
+            ordered.sort_by_key(|r| r.file_name().to_lowercase());
+        }
 
         if self.kind.is_rim() {
             Ok(self.write_rim(&ordered))
@@ -774,6 +790,23 @@ impl ErfFile {
         self.dirty = false;
         Ok(())
     }
+}
+
+fn validate_exact_resource_name(name: &str) -> Result<()> {
+    if name.is_empty()
+        || name.len() > 16
+        || name.starts_with(' ')
+        || name.ends_with([' ', '.'])
+        || !name
+            .bytes()
+            .all(|b| (b' '..=b'~').contains(&b) && !b"<>:\"/\\|?*".contains(&b))
+    {
+        return Err(PatchError::erf(
+            2,
+            format!("Invalid exact resource name: {name:?}"),
+        ));
+    }
+    Ok(())
 }
 
 /// Years since 1900 and days since January 1, as the header records them.
@@ -967,6 +1000,55 @@ mod tests {
             assert_eq!(reread.resource_data("tech01 copy", tpc).unwrap(), &[4]);
             assert_eq!(reread.resource_data("tech01copy", tpc).unwrap(), &[2]);
         }
+    }
+
+    #[test]
+    fn ordered_reconstruction_keeps_every_directory_entry() {
+        for kind in [ArchiveKind::Erf, ArchiveKind::Rim] {
+            let res_type = extension_to_res_type("uti");
+            let names = ["zulu", "Copy", "copy", "Copy", "alpha"];
+            let resources = names
+                .into_iter()
+                .enumerate()
+                .map(|(index, name)| Resource {
+                    resref: name.into(),
+                    res_type,
+                    reserved_erf: index as u16,
+                    reserved_rim: if kind.is_rim() { 50 + index as u16 } else { 0 },
+                    data: vec![index as u8],
+                })
+                .collect();
+            let mut archive = ErfFile::from_ordered_resources("original", kind, resources).unwrap();
+            let bytes = archive.to_bytes().unwrap();
+            let directory = ArchiveDirectory::parse(&bytes, "original").unwrap();
+            assert_eq!(directory.entries().len(), names.len());
+            for (index, (entry, name)) in directory.entries().zip(names).enumerate() {
+                assert_eq!(latin1::decode_nul_terminated(entry.resref), name);
+                assert_eq!(entry.res_type, res_type);
+                assert_eq!(entry.reserved_erf, index as u16);
+                assert_eq!(
+                    entry.reserved_rim,
+                    if kind.is_rim() { 50 + index as u16 } else { 0 }
+                );
+                assert_eq!(directory.payload(entry).unwrap(), &[index as u8]);
+            }
+            let archive = ErfFile::parse_preserving_names(&bytes, "original").unwrap();
+            assert_eq!(archive.resource_data("copy", res_type).unwrap(), &[1]);
+        }
+    }
+
+    #[test]
+    fn ordered_reconstruction_rejects_invalid_exact_names() {
+        let resource = Resource {
+            resref: "../foreign".into(),
+            res_type: extension_to_res_type("uti"),
+            reserved_erf: 0,
+            reserved_rim: 0,
+            data: Vec::new(),
+        };
+        assert!(
+            ErfFile::from_ordered_resources("original", ArchiveKind::Erf, vec![resource]).is_err()
+        );
     }
 
     #[test]
