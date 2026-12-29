@@ -416,3 +416,164 @@ fn cfg_log_or_extra_jz_from_mand04_shape() {
     let extra_jz_idx = ins.iter().position(|i| i.offset == 49).unwrap();
     assert!(cfg.log_or_extra_jz.contains(&extra_jz_idx));
 }
+
+#[test]
+fn early_return_in_void_if() {
+    // Matches retail tr_doorguard2.ncs shape: `MOVSP -4; JMP -> RETN; JMP -> after_if;`
+    // Offsets:
+    //  13 JSR(6)->21, 19 RETN(2)
+    //  21 RSADDI(2), 23 CONSTI(6), 29 CPDOWNSP(8), 37 MOVSP(6)
+    //  43 CPTOPSP(8), 51 CONSTI(6), 57 EQUALII(2), 59 JZ(6)->83
+    //  65 MOVSP(6), 71 JMP(6)->100, 77 JMP(6)->83
+    //  83 CONSTI(6), 89 ACTION(5), 94 MOVSP(6), 100 RETN(2)
+    let ncs = asm_to_ncs(&[
+        ("JSR", vec![JumpAbs(21)]),
+        ("RETN", vec![]),
+        ("RSADDI", vec![]),
+        ("CONSTI", vec![Int(0)]),
+        ("CPDOWNSP", vec![Int(-8), Int(4)]),
+        ("MOVSP", vec![Int(-4)]),
+        ("CPTOPSP", vec![Int(-4), Int(4)]),
+        ("CONSTI", vec![Int(1)]),
+        ("EQUALII", vec![]),
+        ("JZ", vec![JumpAbs(83)]),
+        ("MOVSP", vec![Int(-4)]),
+        ("JMP", vec![JumpAbs(100)]),
+        ("JMP", vec![JumpAbs(83)]),
+        ("CONSTI", vec![Int(2)]),
+        ("ACTION", vec![Int(4), Int(1)]),
+        ("MOVSP", vec![Int(-4)]),
+        ("RETN", vec![]),
+    ]);
+    let d = decompile(&ncs, Game::K1, &common::actions());
+    assert_eq!(
+        d.source.trim(),
+        "\
+void main() {
+	int int1 = 0;
+	if (int1 == 1) {
+		return;
+	}
+	PrintInteger(2);
+}"
+    );
+}
+
+#[test]
+fn switch_with_break_and_early_return() {
+    let mut ins = asm(&[
+        ("JSR", vec![JumpAbs(0)]),
+        ("RETN", vec![]),
+        ("RSADDI", vec![]),
+        ("CONSTI", vec![Int(0)]),
+        ("CPDOWNSP", vec![Int(-8), Int(4)]),
+        ("MOVSP", vec![Int(-4)]),
+        ("CPTOPSP", vec![Int(-4), Int(4)]),
+        // case 1 check
+        ("CPTOPSP", vec![Int(-4), Int(4)]),
+        ("CONSTI", vec![Int(1)]),
+        ("EQUALII", vec![]),
+        ("JNZ", vec![JumpAbs(0)]), // idx 10 -> case 1 (idx 16)
+        // case 2 check
+        ("CPTOPSP", vec![Int(-4), Int(4)]),
+        ("CONSTI", vec![Int(2)]),
+        ("EQUALII", vec![]),
+        ("JNZ", vec![JumpAbs(0)]), // idx 14 -> case 2 (idx 19)
+        ("JMP", vec![JumpAbs(0)]), // idx 15 -> switch_end (idx 21)
+        // case 1 body: PrintInteger(1); break;
+        ("CONSTI", vec![Int(1)]),
+        ("ACTION", vec![Int(4), Int(1)]),
+        ("JMP", vec![JumpAbs(0)]), // idx 18 -> switch_end (idx 21)
+        // case 2 body: return;
+        ("MOVSP", vec![Int(-8)]),
+        ("JMP", vec![JumpAbs(0)]), // idx 20 -> RETN (idx 23)
+        // switch_end
+        ("MOVSP", vec![Int(-4)]),
+        ("MOVSP", vec![Int(-4)]),
+        ("RETN", vec![]),
+    ]);
+    let patch = |ins: &mut [kotor_ncs::Instruction], from: usize, to: usize| {
+        let target = ins[to].offset;
+        ins[from].args[0] = kotor_ncs::Arg::Jump(target);
+    };
+    patch(&mut ins, 0, 2);
+    patch(&mut ins, 10, 16);
+    patch(&mut ins, 14, 19);
+    patch(&mut ins, 15, 21);
+    patch(&mut ins, 18, 21);
+    patch(&mut ins, 20, 23);
+    let declared_size = ins.last().unwrap().offset + 2;
+    let ncs = Ncs {
+        declared_size,
+        instructions: ins,
+    };
+    let d = decompile(&ncs, Game::K1, &common::actions());
+    assert_eq!(
+        d.source.trim(),
+        "\
+void main() {
+	int int1 = 0;
+	switch(int1) {
+		case 1:
+			PrintInteger(1);
+			break;
+		case 2:
+			return;
+	}
+}"
+    );
+}
+
+#[test]
+fn early_return_in_void_if_else_and_trailing_jmp_cleaned() {
+    let mut ins = asm(&[
+        ("JSR", vec![JumpAbs(0)]),
+        ("RETN", vec![]),
+        ("RSADDI", vec![]),
+        ("CONSTI", vec![Int(0)]),
+        ("CPDOWNSP", vec![Int(-8), Int(4)]),
+        ("MOVSP", vec![Int(-4)]),
+        ("CPTOPSP", vec![Int(-4), Int(4)]),
+        ("CONSTI", vec![Int(1)]),
+        ("EQUALII", vec![]),
+        ("JZ", vec![JumpAbs(0)]), // idx 9 -> else (idx 13)
+        // then: return;
+        ("MOVSP", vec![Int(-4)]),
+        ("JMP", vec![JumpAbs(0)]), // idx 11 -> RETN (idx 17)
+        ("JMP", vec![JumpAbs(0)]), // idx 12 -> after (idx 15)
+        // else: PrintInteger(2);
+        ("CONSTI", vec![Int(2)]),
+        ("ACTION", vec![Int(4), Int(1)]),
+        // after: trailing return; should be popped by cleanup
+        ("MOVSP", vec![Int(-4)]),
+        ("JMP", vec![JumpAbs(0)]), // idx 16 -> RETN (idx 17)
+        ("RETN", vec![]),
+    ]);
+    let patch = |ins: &mut [kotor_ncs::Instruction], from: usize, to: usize| {
+        let target = ins[to].offset;
+        ins[from].args[0] = kotor_ncs::Arg::Jump(target);
+    };
+    patch(&mut ins, 0, 2);
+    patch(&mut ins, 9, 13);
+    patch(&mut ins, 11, 17);
+    patch(&mut ins, 12, 15);
+    patch(&mut ins, 16, 17);
+    let declared_size = ins.last().unwrap().offset + 2;
+    let ncs = Ncs {
+        declared_size,
+        instructions: ins,
+    };
+    let d = decompile(&ncs, Game::K1, &common::actions());
+    assert_eq!(
+        d.source.trim(),
+        "\
+void main() {
+	int int1 = 0;
+	if (int1 == 1) {
+		return;
+	} else {
+		PrintInteger(2);
+	}
+}"
+    );
+}

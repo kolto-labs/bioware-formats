@@ -61,11 +61,20 @@ impl ActionTable {
         let mut param_names = Vec::new();
         let mut constants = Vec::new();
         for stmt in declarations(&code) {
-            if let Some((sig, pnames)) = parse_prototype_with_names(stmt) {
-                actions.push(Some(sig));
-                param_names.push(pnames);
-            } else if let Some(c) = parse_constant(stmt) {
-                constants.push(c);
+            match parse_prototype_with_names(stmt) {
+                ProtoParse::Parsed(sig, pnames) => {
+                    actions.push(Some(sig));
+                    param_names.push(pnames);
+                }
+                ProtoParse::Unparsed => {
+                    actions.push(None);
+                    param_names.push(Vec::new());
+                }
+                ProtoParse::NotProto => {
+                    if let Some(c) = parse_constant(stmt) {
+                        constants.push(c);
+                    }
+                }
             }
         }
         Self {
@@ -77,6 +86,7 @@ impl ActionTable {
 
     /// Parameter names for an engine routine id, when parsed from `nwscript.nss`.
     pub fn param_names(&self, id: u16) -> Option<&[String]> {
+        self.actions.get(id as usize)?.as_ref()?;
         self.param_names.get(id as usize).map(Vec::as_slice)
     }
 
@@ -178,10 +188,10 @@ fn identifier(s: &str) -> bool {
 fn parse_ty(word: &str) -> Option<Ty> {
     Some(match word {
         "void" => Ty::Void,
-        "int" => Ty::Int,
+        "int" | "INT" => Ty::Int,
         "float" => Ty::Float,
         "string" => Ty::Str,
-        "object" => Ty::Object,
+        "object" | "OBJECT_ID" => Ty::Object,
         "effect" => Ty::Effect,
         "event" => Ty::Event,
         "location" => Ty::Location,
@@ -192,19 +202,34 @@ fn parse_ty(word: &str) -> Option<Ty> {
     })
 }
 
-fn parse_prototype_with_names(stmt: &str) -> Option<(ActionSig, Vec<String>)> {
+enum ProtoParse {
+    Parsed(ActionSig, Vec<String>),
+    /// Syntactically a prototype declaration, but uses an unrecognized type.
+    /// Keep the slot as `None` so subsequent routine ids do not shift.
+    Unparsed,
+    NotProto,
+}
+
+fn parse_prototype_with_names(stmt: &str) -> ProtoParse {
     let stmt = stmt.trim();
-    let open = stmt.find('(')?;
-    let rest = stmt.get(open + 1..)?.strip_suffix(')')?;
+    let Some(open) = stmt.find('(') else {
+        return ProtoParse::NotProto;
+    };
+    let Some(rest) = stmt.get(open + 1..).and_then(|s| s.strip_suffix(')')) else {
+        return ProtoParse::NotProto;
+    };
     let mut head = stmt[..open].split_whitespace();
-    let ret = parse_ty(head.next()?)?;
-    let name = head.next()?;
-    if head.next().is_some() || !identifier(name) {
-        return None;
+    let (Some(ret_word), Some(name), None) = (head.next(), head.next(), head.next()) else {
+        return ProtoParse::NotProto;
+    };
+    if !identifier(ret_word) || !identifier(name) {
+        return ProtoParse::NotProto;
     }
-    let mut params = Vec::new();
-    let mut pnames = Vec::new();
-    for raw in split_params(rest)? {
+    let Some(raw_params) = split_params(rest) else {
+        return ProtoParse::NotProto;
+    };
+    let mut parsed_params = Vec::new();
+    for raw in raw_params {
         let raw = raw.trim();
         if raw.is_empty() {
             continue;
@@ -214,22 +239,38 @@ fn parse_prototype_with_names(stmt: &str) -> Option<(ActionSig, Vec<String>)> {
             None => (raw, None),
         };
         let mut parts = decl.split_whitespace();
-        let ty = parse_ty(parts.next()?)?;
-        let pname = parts.next().unwrap_or("").to_string();
-        if (!pname.is_empty() && !identifier(&pname)) || parts.next().is_some() {
-            return None;
+        let Some(ty_word) = parts.next() else {
+            return ProtoParse::NotProto;
+        };
+        let pname = parts.next().unwrap_or("");
+        if !identifier(ty_word)
+            || (!pname.is_empty() && !identifier(pname))
+            || parts.next().is_some()
+        {
+            return ProtoParse::NotProto;
         }
+        parsed_params.push((ty_word, pname.to_string(), default));
+    }
+    let Some(ret) = parse_ty(ret_word) else {
+        return ProtoParse::Unparsed;
+    };
+    let mut params = Vec::with_capacity(parsed_params.len());
+    let mut pnames = Vec::with_capacity(parsed_params.len());
+    for (ty_word, pname, default) in parsed_params {
+        let Some(ty) = parse_ty(ty_word) else {
+            return ProtoParse::Unparsed;
+        };
         params.push(ParamSig { ty, default });
         pnames.push(pname);
     }
-    Some((
+    ProtoParse::Parsed(
         ActionSig {
             name: name.to_string(),
             ret,
             params,
         },
         pnames,
-    ))
+    )
 }
 
 fn parse_constant(stmt: &str) -> Option<NwConstant> {
@@ -310,5 +351,38 @@ mod tests {
         assert_eq!(table.len(), 2);
         assert!(table.find_by_name("F").is_none());
         assert!(ActionTable::new(vec![None]).param_names(0).is_none());
+    }
+
+    #[test]
+    fn uppercase_type_aliases_and_unparsed_prototypes_preserve_routine_ids() {
+        let table = ActionTable::from_nwscript(
+            r#"
+            void Before();
+            void SetAvailableNPCId(INT nNPC, OBJECT_ID oidNPC);
+            object GetPartyLeader();
+            int RemoveNPCFromPartyToBase(int nNPC);
+            void Future(CUSTOM_TY x);
+            void After();
+            CUSTOM_RET FutureRet();
+            void End();
+        "#,
+        );
+        assert_eq!(table.len(), 8);
+        let sig = table.get(1).expect("SetAvailableNPCId");
+        assert_eq!(sig.name, "SetAvailableNPCId");
+        assert_eq!(sig.ret, Ty::Void);
+        assert_eq!(
+            sig.params.iter().map(|p| p.ty).collect::<Vec<_>>(),
+            vec![Ty::Int, Ty::Object]
+        );
+        assert_eq!(table.param_names(1).unwrap(), ["nNPC", "oidNPC"]);
+        assert_eq!(table.find_by_name("GetPartyLeader").unwrap().0, 2);
+        assert_eq!(table.find_by_name("RemoveNPCFromPartyToBase").unwrap().0, 3);
+        assert!(table.get(4).is_none());
+        assert!(table.param_names(4).is_none());
+        assert_eq!(table.find_by_name("After").unwrap().0, 5);
+        assert!(table.get(6).is_none());
+        assert!(table.param_names(6).is_none());
+        assert_eq!(table.find_by_name("End").unwrap().0, 7);
     }
 }
