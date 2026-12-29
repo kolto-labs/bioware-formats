@@ -273,14 +273,16 @@ impl ErfFile {
     ///
     /// # Errors
     ///
-    /// Returns an error if an entry's name fails exact ResRef validation.
+    /// Returns an error if a name cannot fit in 16 Latin-1 bytes or contains
+    /// a control character, path separator, or other forbidden filename
+    /// character.
     pub fn from_ordered_resources(
         path: &str,
         kind: ArchiveKind,
         resources: Vec<Resource>,
     ) -> Result<Self> {
         for resource in &resources {
-            validate_exact_resource_name(&resource.resref)?;
+            validate_exact_resource_name(&resource.resref, '\u{ff}')?;
         }
         Ok(Self {
             dirty: !resources.is_empty(),
@@ -337,7 +339,7 @@ impl ErfFile {
                 "Unable to add resource to file, no ERF file is open!",
             ));
         }
-        validate_exact_resource_name(&resource.resref)?;
+        validate_exact_resource_name(&resource.resref, '~')?;
         self.store_resource(resource);
         self.dirty = true;
         Ok(())
@@ -792,14 +794,14 @@ impl ErfFile {
     }
 }
 
-fn validate_exact_resource_name(name: &str) -> Result<()> {
+fn validate_exact_resource_name(name: &str, max_char: char) -> Result<()> {
     if name.is_empty()
-        || name.len() > 16
-        || name.starts_with(' ')
-        || name.ends_with([' ', '.'])
+        || latin1::byte_len(name) > 16
+        || name.starts_with(char::is_whitespace)
+        || name.ends_with(|c: char| c == '.' || c.is_whitespace())
         || !name
-            .bytes()
-            .all(|b| (b' '..=b'~').contains(&b) && !b"<>:\"/\\|?*".contains(&b))
+            .chars()
+            .all(|c| c <= max_char && !c.is_control() && !"<>:\"/\\|?*".contains(c))
     {
         return Err(PatchError::erf(
             2,
@@ -1038,17 +1040,70 @@ mod tests {
     }
 
     #[test]
-    fn ordered_reconstruction_rejects_invalid_exact_names() {
-        let resource = Resource {
-            resref: "../foreign".into(),
+    fn ordered_reconstruction_preserves_latin1_resrefs_at_wire_width() {
+        let resource = |name: String| Resource {
+            resref: name,
             res_type: extension_to_res_type("uti"),
             reserved_erf: 0,
             reserved_rim: 0,
-            data: Vec::new(),
+            data: vec![5],
         };
-        assert!(
-            ErfFile::from_ordered_resources("original", ArchiveKind::Erf, vec![resource]).is_err()
-        );
+        let short_name = "señor";
+        let full_name = "é".repeat(16);
+        let mut ordinary = ErfFile::create("original", ArchiveKind::Erf);
+        assert!(ordinary
+            .upsert_exact_resource(resource(short_name.into()))
+            .is_err());
+        for kind in [ArchiveKind::Mod, ArchiveKind::Rim] {
+            let resources = vec![resource(short_name.into()), resource(full_name.clone())];
+            let mut archive = ErfFile::from_ordered_resources("original", kind, resources).unwrap();
+            let bytes = archive.to_bytes().unwrap();
+            let directory = ArchiveDirectory::parse(&bytes, "original").unwrap();
+            let entries: Vec<_> = directory.entries().collect();
+            assert_eq!(entries.len(), 2);
+            let mut short_wire = [0; 16];
+            short_wire[..5].copy_from_slice(b"se\xf1or");
+            assert_eq!(entries[0].resref, &short_wire);
+            assert_eq!(entries[1].resref, &[0xe9; 16]);
+            let parsed = ErfFile::parse_preserving_names(&bytes, "original").unwrap();
+            assert_eq!(parsed.resources()[0].resref, short_name);
+            assert_eq!(parsed.resources()[1].resref, full_name);
+            assert_eq!(
+                parsed
+                    .resource_data(short_name, extension_to_res_type("uti"))
+                    .unwrap(),
+                &[5]
+            );
+        }
+    }
+
+    #[test]
+    fn ordered_reconstruction_rejects_invalid_exact_names() {
+        let overlong = "é".repeat(17);
+        for name in [
+            "../foreign",
+            r"folder\señor",
+            "señor:stream",
+            "métro.",
+            "señor\u{a0}",
+            "s\u{85}or",
+            "s\0or",
+            "señor\u{100}",
+            &overlong,
+        ] {
+            let resource = Resource {
+                resref: name.into(),
+                res_type: extension_to_res_type("uti"),
+                reserved_erf: 0,
+                reserved_rim: 0,
+                data: Vec::new(),
+            };
+            assert!(
+                ErfFile::from_ordered_resources("original", ArchiveKind::Erf, vec![resource])
+                    .is_err(),
+                "accepted invalid ResRef {name:?}"
+            );
+        }
     }
 
     #[test]
